@@ -1,9 +1,19 @@
 # OpenSSL 3.5 LTS source override
 
-This local Cargo patch keeps the published `openssl-sys` 0.9.117 bindings and
+This local Cargo patch keeps the published `openssl-sys` 0.9.118 bindings and
 vendored build integration while updating the native library to OpenSSL 3.5.9
 LTS. The registry's last compatible 300.x package contains OpenSSL 3.6.3; newer
 400.x packages require an OpenSSL major-version migration.
+
+After updating dependencies, check that `Cargo.lock` still selects this local
+package. The `openssl-sys` 0.9.119 release requires `openssl-src` 400.x and
+bypasses the patch. To restore the compatible pair after a full update, run
+
+```sh
+cargo update -p openssl --precise 0.10.82
+cargo update -p openssl-sys --precise 0.9.118
+cargo tree --locked -i openssl-src --target x86_64-unknown-linux-gnu
+```
 
 `src/lib.rs` and both adapter license files are unmodified copies of the
 checksum-verified `openssl-src` 300.6.1+3.6.3 crate. `upstream.json` records the
