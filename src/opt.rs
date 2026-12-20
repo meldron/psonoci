@@ -168,40 +168,68 @@ impl Display for ConfigSource {
 }
 
 impl RawConfig {
-    pub fn into_config(self) -> Result<(ConfigSource, Config)> {
-        let psono_settings: PsonoSettings;
-
-        if let Some(config_packed) = self.config_packed {
-            return Ok((
+    fn load_saved_config(&self) -> Result<Option<(ConfigSource, Config)>> {
+        let (source, mut config) = if let Some(config_packed) = &self.config_packed {
+            (
                 ConfigSource::Pack,
-                ConfigLoader::from_str(
-                    &config_packed,
+                ConfigLoader::from_str_for_override(
+                    config_packed,
                     crate::config::ConfigSaveFormat::MessagePackBase58,
                 )?,
-            ));
-        } else if let Some(config_path) = self.config_path {
+            )
+        } else if let Some(config_path) = &self.config_path {
             let path_str = config_path.as_path().display().to_string();
-            return Ok((
+            (
                 ConfigSource::File(path_str),
-                ConfigLoader::load(&config_path, crate::config::ConfigSaveFormat::Toml)
+                ConfigLoader::load_for_override(config_path, crate::config::ConfigSaveFormat::Toml)
                     .context("loading config failed")?,
-            ));
+            )
         } else {
-            psono_settings = PsonoSettings {
-                api_key_id: self
-                    .psono_settings
-                    .api_key_id
-                    .ok_or_else(|| anyhow::anyhow!("api_key_id not set"))?,
-                api_secret_key_hex: self
-                    .psono_settings
-                    .api_secret_key_hex
-                    .ok_or_else(|| anyhow::anyhow!("api_secret_key_hex not set"))?,
-                server_url: self
-                    .psono_settings
-                    .server_url
-                    .ok_or_else(|| anyhow::anyhow!("server_url not set"))?,
-            }
+            return Ok(None);
+        };
+
+        if let Some(backend) = self.http_options.tls_backend {
+            config.http_options.tls_backend = Some(backend);
+            config.http_options.use_native_tls = false;
         }
+        if let Some(root_store) = self.http_options.tls_root_store {
+            config.http_options.tls_root_store = Some(root_store);
+        }
+        if let Some(der_path) = &self.http_options.der_root_certificate_path {
+            config.http_options.der_root_certificate_path = Some(der_path.clone());
+        }
+        if let Some(pem_path) = &self.http_options.pem_root_certificate_path {
+            config.http_options.pem_root_certificate_path = Some(pem_path.clone());
+        }
+        // A CLI danger flag must conflict with a saved custom-only store too.
+        // Never enable it implicitly when loading saved settings.
+        config
+            .http_options
+            .validate_with_cli_flags(self.http_options.danger_disable_tls_verification)?;
+        Ok(Some((source, config)))
+    }
+
+    pub fn into_config(self) -> Result<(ConfigSource, Config)> {
+        if let Some(saved) = self.load_saved_config()? {
+            return Ok(saved);
+        }
+
+        self.http_options.validate()?;
+
+        let psono_settings = PsonoSettings {
+            api_key_id: self
+                .psono_settings
+                .api_key_id
+                .ok_or_else(|| anyhow::anyhow!("api_key_id not set"))?,
+            api_secret_key_hex: self
+                .psono_settings
+                .api_secret_key_hex
+                .ok_or_else(|| anyhow::anyhow!("api_secret_key_hex not set"))?,
+            server_url: self
+                .psono_settings
+                .server_url
+                .ok_or_else(|| anyhow::anyhow!("server_url not set"))?,
+        };
 
         Ok((
             ConfigSource::Args,
@@ -213,30 +241,15 @@ impl RawConfig {
     }
 
     pub fn into_onboarding_settings(self) -> Result<(ConfigSource, Option<Url>, HttpOptions)> {
-        if let Some(config_packed) = self.config_packed {
-            let config = ConfigLoader::from_str(
-                &config_packed,
-                crate::config::ConfigSaveFormat::MessagePackBase58,
-            )?;
-
+        if let Some((source, config)) = self.load_saved_config()? {
             return Ok((
-                ConfigSource::Pack,
+                source,
                 Some(config.psono_settings.server_url),
                 config.http_options,
             ));
         }
 
-        if let Some(config_path) = self.config_path {
-            let path_str = config_path.as_path().display().to_string();
-            let config = ConfigLoader::load(&config_path, crate::config::ConfigSaveFormat::Toml)
-                .context("loading config failed")?;
-
-            return Ok((
-                ConfigSource::File(path_str),
-                Some(config.psono_settings.server_url),
-                config.http_options,
-            ));
-        }
+        self.http_options.validate()?;
 
         Ok((
             ConfigSource::Args,
@@ -313,6 +326,8 @@ fn is_onboarding_invocation(args: &[OsString]) -> bool {
                 | "--max-redirects"
                 | "--der-root-certificate-path"
                 | "--pem-root-certificate-path"
+                | "--tls-backend"
+                | "--tls-root-store"
                 | "--config-packed"
                 | "--config-path"
                 | "-c"

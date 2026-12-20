@@ -1,6 +1,7 @@
 use std::sync::{LazyLock, Mutex};
 
 // Import library crate to access Opt and enums
+use psonoci::config::{TlsBackend, TlsRootStore};
 use psonoci::opt::Opt;
 
 static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -18,6 +19,8 @@ fn with_cleared_env<T>(f: impl FnOnce() -> T) -> T {
         "PSONO_CI_MAX_REDIRECTS",
         "PSONO_CI_ADD_DER_ROOT_CERTIFICATE_PATH",
         "PSONO_CI_ADD_PEM_ROOT_CERTIFICATE_PATH",
+        "PSONO_CI_TLS_BACKEND",
+        "PSONO_CI_TLS_ROOT_STORE",
     ] {
         unsafe { std::env::remove_var(k) };
     }
@@ -567,6 +570,396 @@ fn parse_onboard_without_server_url() {
 }
 
 #[test]
+fn parse_tls_backend_auto() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-backend",
+        "auto",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_backend_rustls() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-backend",
+        "rustls",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_backend_native() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-backend",
+        "native",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_root_store_auto() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-root-store",
+        "auto",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_root_store_system() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-root-store",
+        "system",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_root_store_bundled() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-root-store",
+        "bundled",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_root_store_custom_only() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--pem-root-certificate-path",
+        "/tmp/custom-ca.pem",
+        "--tls-root-store",
+        "custom-only",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_backend_and_root_store_combined() {
+    let opt = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "--server-url",
+        "https://psono.pw/server",
+        "--tls-backend",
+        "rustls",
+        "--tls-root-store",
+        "bundled",
+        "api-key",
+        "info",
+    ]);
+
+    insta::assert_json_snapshot!(&opt);
+}
+
+#[test]
+fn parse_tls_backend_for_onboarding() {
+    let opt = parse_opt(["psonoci", "--tls-backend", "rustls", "onboard", "--stdout"]);
+    let (_, _, http_options) = opt.raw_config.into_onboarding_settings().unwrap();
+    assert_eq!(http_options.tls_backend, Some(TlsBackend::Rustls));
+}
+
+#[test]
+fn tls_backend_overrides_saved_config() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"version = "1"
+[psono_settings]
+api_key_id = "00000000-0000-0000-0000-000000000000"
+api_secret_key_hex = "0000000000000000000000000000000000000000000000000000000000000000"
+server_url = "https://psonoci.example/"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+use_native_tls = true
+"#,
+    )
+    .unwrap();
+    let opt = parse_opt([
+        "psonoci",
+        "--config-path",
+        path.to_str().unwrap(),
+        "--tls-backend",
+        "rustls",
+        "api-key",
+        "info",
+    ]);
+    let (_, config) = opt.raw_config.into_config().unwrap();
+    assert_eq!(config.http_options.tls_backend, Some(TlsBackend::Rustls));
+    assert!(!config.http_options.use_native_tls);
+}
+
+#[test]
+fn parse_tls_backend_from_env() {
+    let opt = with_cleared_env(|| {
+        unsafe { std::env::set_var("PSONO_CI_TLS_BACKEND", "native") };
+        let parsed = Opt::try_parse_from(["psonoci", "onboard", "--stdout"]).unwrap();
+        unsafe { std::env::remove_var("PSONO_CI_TLS_BACKEND") };
+        parsed
+    });
+    let (_, _, http_options) = opt.raw_config.into_onboarding_settings().unwrap();
+    assert_eq!(http_options.tls_backend, Some(TlsBackend::Native));
+}
+
+#[test]
+fn parse_tls_root_store_for_onboarding_and_env() {
+    let opt = parse_opt([
+        "psonoci",
+        "--tls-root-store",
+        "system",
+        "onboard",
+        "--stdout",
+    ]);
+    let (_, _, http_options) = opt.raw_config.into_onboarding_settings().unwrap();
+    assert_eq!(http_options.tls_root_store, Some(TlsRootStore::System));
+
+    let opt = with_cleared_env(|| {
+        unsafe { std::env::set_var("PSONO_CI_TLS_ROOT_STORE", "system") };
+        let parsed = Opt::try_parse_from(["psonoci", "onboard", "--stdout"]).unwrap();
+        unsafe { std::env::remove_var("PSONO_CI_TLS_ROOT_STORE") };
+        parsed
+    });
+    let (_, _, http_options) = opt.raw_config.into_onboarding_settings().unwrap();
+    assert_eq!(http_options.tls_root_store, Some(TlsRootStore::System));
+}
+
+#[test]
+fn tls_root_store_overrides_saved_config_and_validates_custom_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"version = "1"
+[psono_settings]
+api_key_id = "00000000-0000-0000-0000-000000000000"
+api_secret_key_hex = "0000000000000000000000000000000000000000000000000000000000000000"
+server_url = "https://psonoci.example/"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+"#,
+    )
+    .unwrap();
+
+    let opt = parse_opt([
+        "psonoci",
+        "--config-path",
+        path.to_str().unwrap(),
+        "--tls-root-store",
+        "system",
+        "api-key",
+        "info",
+    ]);
+    let (_, config) = opt.raw_config.into_config().unwrap();
+    assert_eq!(
+        config.http_options.tls_root_store,
+        Some(TlsRootStore::System)
+    );
+
+    let opt_invalid = parse_opt([
+        "psonoci",
+        "--config-path",
+        path.to_str().unwrap(),
+        "--tls-root-store",
+        "custom-only",
+        "api-key",
+        "info",
+    ]);
+    let err = opt_invalid.raw_config.into_config().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("tls_root_store = \"custom-only\" requires"),
+        "unexpected error: {err:#}"
+    );
+
+    let opt_with_cert_overrides = parse_opt([
+        "psonoci",
+        "--config-path",
+        path.to_str().unwrap(),
+        "--tls-root-store",
+        "custom-only",
+        "--pem-root-certificate-path",
+        "/tmp/override-ca.pem",
+        "--der-root-certificate-path",
+        "/tmp/override-ca.der",
+        "api-key",
+        "info",
+    ]);
+    let (_, config) = opt_with_cert_overrides.raw_config.into_config().unwrap();
+    assert_eq!(
+        config.http_options.tls_root_store,
+        Some(TlsRootStore::CustomOnly)
+    );
+    assert_eq!(
+        config
+            .http_options
+            .pem_root_certificate_path
+            .as_deref()
+            .and_then(|p| p.to_str()),
+        Some("/tmp/override-ca.pem")
+    );
+    assert_eq!(
+        config
+            .http_options
+            .der_root_certificate_path
+            .as_deref()
+            .and_then(|p| p.to_str()),
+        Some("/tmp/override-ca.der")
+    );
+
+    // Saved config with `tls_root_store = "custom-only"` should validate after applying
+    // a CLI-supplied certificate path.
+    let custom_only_path = directory.path().join("custom-only.toml");
+    std::fs::write(
+        &custom_only_path,
+        r#"version = "2"
+[psono_settings]
+api_key_id = "00000000-0000-0000-0000-000000000000"
+api_secret_key_hex = "0000000000000000000000000000000000000000000000000000000000000000"
+server_url = "https://psonoci.example/"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+tls_root_store = "custom-only"
+"#,
+    )
+    .unwrap();
+    let disabled = parse_opt([
+        "psonoci",
+        "--config-path",
+        custom_only_path.to_str().unwrap(),
+        "--pem-root-certificate-path",
+        "/tmp/cli-ca.pem",
+        "--danger-disable-tls-verification",
+        "api-key",
+        "info",
+    ]);
+    let err = disabled.raw_config.into_config().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cannot be combined with danger_disable_tls_verification"),
+        "{err:#}"
+    );
+
+    let opt_saved_custom_only_with_cli_pem = parse_opt([
+        "psonoci",
+        "--config-path",
+        custom_only_path.to_str().unwrap(),
+        "--pem-root-certificate-path",
+        "/tmp/cli-ca.pem",
+        "api-key",
+        "info",
+    ]);
+    let (_, config) = opt_saved_custom_only_with_cli_pem
+        .raw_config
+        .into_config()
+        .unwrap();
+    assert_eq!(
+        config.http_options.tls_root_store,
+        Some(TlsRootStore::CustomOnly)
+    );
+    assert_eq!(
+        config
+            .http_options
+            .pem_root_certificate_path
+            .as_deref()
+            .and_then(|p| p.to_str()),
+        Some("/tmp/cli-ca.pem")
+    );
+}
+
+#[test]
+fn tls_backend_conflicts_with_legacy_cli_flag() {
+    let error = parse_opt_error([
+        "psonoci",
+        "--use-native-tls",
+        "--tls-backend",
+        "rustls",
+        "onboard",
+        "--stdout",
+    ]);
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+}
+
+#[test]
 fn parse_onboard_with_config_path() {
     let args = [
         "psonoci",
@@ -1059,4 +1452,62 @@ fn parse_fails_onboard_overwrite_with_stdout() {
 
     let error = parse_opt_error(args);
     insta::assert_snapshot!(error.to_string());
+}
+
+#[test]
+fn custom_only_rejects_disabled_verification_from_saved_configs() {
+    use psonoci::config::ConfigSaveFormat;
+
+    let saved = parse_opt([
+        "psonoci",
+        "--api-key-id",
+        "00000000-0000-0000-0000-000000000000",
+        "--api-secret-key-hex",
+        &"00".repeat(32),
+        "--server-url",
+        "https://psonoci.example/",
+        "--danger-disable-tls-verification",
+        "config",
+        "show",
+    ])
+    .raw_config
+    .into_config()
+    .unwrap()
+    .1;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    saved.save(&path, ConfigSaveFormat::Toml, false).unwrap();
+    let packed = saved
+        .to_string(ConfigSaveFormat::MessagePackBase58)
+        .unwrap();
+    for (flag, value) in [
+        ("--config-path", path.to_str().unwrap()),
+        ("--config-packed", packed.as_str()),
+    ] {
+        for backend in ["native", "rustls"] {
+            let args = [
+                "psonoci",
+                flag,
+                value,
+                "--tls-backend",
+                backend,
+                "--tls-root-store",
+                "custom-only",
+                "--pem-root-certificate-path",
+                "root.pem",
+            ];
+            let regular = parse_opt(args.into_iter().chain(["api-key", "info"]));
+            let onboard = parse_opt(args.into_iter().chain(["onboard", "--stdout"]));
+            for err in [
+                regular.raw_config.into_config().unwrap_err(),
+                onboard.raw_config.into_onboarding_settings().unwrap_err(),
+            ] {
+                assert!(
+                    err.to_string()
+                        .contains("cannot be combined with danger_disable_tls_verification"),
+                    "{err:#}"
+                );
+            }
+        }
+    }
 }

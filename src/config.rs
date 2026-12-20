@@ -4,12 +4,13 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use const_format::concatcp;
 use rmp_serde::Deserializer as MessagePackDeserializer;
 use rmp_serde::Serializer as MessagePackSerializer;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tempfile::NamedTempFile;
 use url::Url;
 use uuid::Uuid;
@@ -24,6 +25,8 @@ static CONFIG_LOADER_BASE58_ERROR: &str = "decoding base58 failed";
 pub enum ConfigLoader {
     #[serde(rename = "1")]
     V1(ConfigV1),
+    #[serde(rename = "2")]
+    V2(ConfigV1),
 }
 
 static CONFIG_DESERIALIZING_MESSAGE_PACK_FAILED: &str = "deserializing message pack failed";
@@ -47,9 +50,19 @@ pub fn serialize_message_pack<I: Serialize>(input: I) -> Result<Vec<u8>> {
 }
 
 impl ConfigLoader {
-    pub fn from_str(s: &str, format: ConfigSaveFormat) -> Result<Config> {
+    fn format_version_error(err: anyhow::Error) -> anyhow::Error {
+        let msg = err.to_string();
+        if msg.contains("unknown variant") && msg.contains("expected `1` or `2`") {
+            return err.context("unsupported config version; update psonoci to read this config");
+        }
+        err
+    }
+
+    fn parse_raw(s: &str, format: ConfigSaveFormat) -> Result<Config> {
         let cl: ConfigLoader = match format {
-            ConfigSaveFormat::Toml => toml::from_str(s)?,
+            ConfigSaveFormat::Toml => {
+                toml::from_str(s).map_err(|err| Self::format_version_error(err.into()))?
+            }
             // ConfigSaveFormat::JSON => {
             //     todo!()
             // }
@@ -57,19 +70,47 @@ impl ConfigLoader {
                 let raw: Vec<u8> = bs58::decode(s)
                     .into_vec()
                     .context(CONFIG_LOADER_BASE58_ERROR)?;
-                deserialize_message_pack(&raw)?
+                deserialize_message_pack(&raw).map_err(Self::format_version_error)?
             }
         };
 
         match cl {
-            ConfigLoader::V1(config_v1) => Ok(config_v1),
+            ConfigLoader::V1(config) => {
+                if config.http_options.tls_backend.is_some()
+                    || config.http_options.tls_root_store.is_some()
+                {
+                    return Err(anyhow!(
+                        "tls_backend and tls_root_store require config version = \"2\"; set `version = \"2\"` in your config file"
+                    ));
+                }
+                Ok(config)
+            }
+            ConfigLoader::V2(config) => Ok(config),
         }
+    }
+
+    pub fn from_str(s: &str, format: ConfigSaveFormat) -> Result<Config> {
+        let config = Self::parse_raw(s, format)?;
+        config.http_options.validate()?;
+        Ok(config)
+    }
+
+    pub(crate) fn from_str_for_override(s: &str, format: ConfigSaveFormat) -> Result<Config> {
+        let config = Self::parse_raw(s, format)?;
+        config.http_options.validate_backend_conflict()?;
+        Ok(config)
     }
 
     pub fn load(path: &PathBuf, format: ConfigSaveFormat) -> Result<Config> {
         let raw = fs::read_to_string(path)?;
 
         ConfigLoader::from_str(&raw, format)
+    }
+
+    pub(crate) fn load_for_override(path: &PathBuf, format: ConfigSaveFormat) -> Result<Config> {
+        let raw = fs::read_to_string(path)?;
+
+        ConfigLoader::from_str_for_override(&raw, format)
     }
 }
 
@@ -85,6 +126,7 @@ pub struct ConfigV1 {
 
 pub type Config = ConfigV1;
 
+#[derive(Clone, Copy)]
 pub enum ConfigSaveFormat {
     Toml,
     // JSON,
@@ -93,7 +135,15 @@ pub enum ConfigSaveFormat {
 
 impl ConfigV1 {
     pub fn to_string(&self, format: ConfigSaveFormat) -> Result<String> {
-        let config_loader = ConfigLoader::V1(self.clone());
+        // Emit V2 whenever new TLS options are present so older clients reject
+        // policies they cannot enforce instead of silently ignoring them.
+        let config_loader = if self.http_options.tls_backend.is_some()
+            || self.http_options.tls_root_store.is_some()
+        {
+            ConfigLoader::V2(self.clone())
+        } else {
+            ConfigLoader::V1(self.clone())
+        };
 
         let serialized = match format {
             ConfigSaveFormat::Toml => {
@@ -409,7 +459,28 @@ fn default_as_false() -> bool {
     false
 }
 
-#[derive(Args, Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(ValueEnum, Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsBackend {
+    Auto,
+    Rustls,
+    Native,
+}
+
+#[derive(ValueEnum, Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsRootStore {
+    /// Use system roots, fall back to bundled Mozilla roots if the system CA bundle is missing on Linux, and add any supplied PEM/DER roots
+    Auto,
+    /// Use system roots and add any supplied PEM/DER roots
+    System,
+    /// Use bundled Mozilla roots (webpki-root-certs) and add any supplied PEM/DER roots
+    Bundled,
+    /// Trust only roots supplied via --pem-root-certificate-path or --der-root-certificate-path (at least one required)
+    CustomOnly,
+}
+
+#[derive(Args, Debug, Deserialize, Clone, PartialEq, Eq)]
 pub struct HttpOptions {
     #[clap(
         long,
@@ -428,10 +499,7 @@ pub struct HttpOptions {
     pub max_redirects: usize,
 
     // TLS options and flags
-    #[clap(
-        long,
-        help = "Use native TLS implementation (for linux musl builds a vendored openssl is used)"
-    )]
+    #[clap(long, help = "Deprecated: use --tls-backend native instead")]
     #[serde(default = "default_as_false")]
     pub use_native_tls: bool,
     #[clap(
@@ -454,6 +522,94 @@ pub struct HttpOptions {
         help = "Path to a pem encoded root certificate which should be added to the trust store"
     )]
     pub pem_root_certificate_path: Option<PathBuf>,
+
+    // Keep trailing optional fields in order for compatibility with existing packed configs.
+    #[clap(
+        long,
+        env = "PSONO_CI_TLS_BACKEND",
+        value_enum,
+        conflicts_with = "use_native_tls",
+        help = "Select the TLS backend (defaults to auto)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_backend: Option<TlsBackend>,
+
+    #[clap(
+        long,
+        env = "PSONO_CI_TLS_ROOT_STORE",
+        value_enum,
+        help = "Select the TLS root certificate store (defaults to auto)"
+    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_root_store: Option<TlsRootStore>,
+}
+
+impl Serialize for HttpOptions {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let human_readable = serializer.is_human_readable();
+        let include_tls_root_store = self.tls_root_store.is_some();
+        let include_tls_backend =
+            self.tls_backend.is_some() || (!human_readable && include_tls_root_store);
+
+        let field_count =
+            6 + usize::from(include_tls_backend) + usize::from(include_tls_root_store);
+        let mut state = serializer.serialize_struct("HttpOptions", field_count)?;
+        state.serialize_field("timeout", &self.timeout)?;
+        state.serialize_field("max_redirects", &self.max_redirects)?;
+        state.serialize_field("use_native_tls", &self.use_native_tls)?;
+        state.serialize_field(
+            "danger_disable_tls_verification",
+            &self.danger_disable_tls_verification,
+        )?;
+        state.serialize_field("der_root_certificate_path", &self.der_root_certificate_path)?;
+        state.serialize_field("pem_root_certificate_path", &self.pem_root_certificate_path)?;
+        if include_tls_backend {
+            state.serialize_field("tls_backend", &self.tls_backend)?;
+        }
+        if include_tls_root_store {
+            state.serialize_field("tls_root_store", &self.tls_root_store)?;
+        }
+        state.end()
+    }
+}
+
+impl HttpOptions {
+    pub(crate) fn validate_backend_conflict(&self) -> Result<()> {
+        if self.use_native_tls && self.tls_backend.is_some() {
+            return Err(anyhow!(
+                "use_native_tls cannot be combined with tls_backend; remove use_native_tls and use tls_backend instead"
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.validate_with_cli_flags(false)
+    }
+
+    pub(crate) fn validate_with_cli_flags(&self, disable_verification: bool) -> Result<()> {
+        self.validate_backend_conflict()?;
+
+        if self.tls_root_store == Some(TlsRootStore::CustomOnly) {
+            if self.danger_disable_tls_verification || disable_verification {
+                return Err(anyhow!(
+                    "tls_root_store = \"custom-only\" cannot be combined with danger_disable_tls_verification"
+                ));
+            }
+            if self.der_root_certificate_path.is_none() && self.pem_root_certificate_path.is_none()
+            {
+                return Err(anyhow!(
+                    "tls_root_store = \"custom-only\" requires --der-root-certificate-path or --pem-root-certificate-path"
+                ));
+            }
+        }
+
+        Ok(())
+    }
 }
 
 impl Default for HttpOptions {
@@ -465,6 +621,8 @@ impl Default for HttpOptions {
             pem_root_certificate_path: None,
             timeout: DEFAULT_TIMEOUT,
             use_native_tls: false,
+            tls_backend: None,
+            tls_root_store: None,
         }
     }
 }
@@ -510,6 +668,8 @@ pub mod tests {
                 danger_disable_tls_verification: false,
                 der_root_certificate_path: None,
                 pem_root_certificate_path: None,
+                tls_backend: None,
+                tls_root_store: None,
             },
         }
     }
@@ -527,6 +687,184 @@ pub mod tests {
         let config_loader_result = config_loader_result.unwrap();
 
         assert_eq!(config_loader_result, target_config);
+    }
+
+    #[test]
+    fn tls_backend_round_trips_in_saved_configs() {
+        use ConfigSaveFormat::{MessagePackBase58, Toml};
+
+        let mut config = debug_config_v1();
+        config.http_options.tls_backend = Some(TlsBackend::Rustls);
+
+        let toml = config.to_string(Toml).unwrap();
+        let packed = config.to_string(MessagePackBase58).unwrap();
+        assert_eq!(ConfigLoader::from_str(&toml, Toml).unwrap(), config);
+        assert_eq!(
+            ConfigLoader::from_str(&packed, MessagePackBase58).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn default_packed_config_remains_wire_compatible_with_v1() {
+        let expected_v1 = "XLZ6owS4rtdgFxsBmWbpxeNhScHsMHJZAaXDrrcTxQK7f1vyomg4jiRW6yoAt1qUzE1qdNzGtMw64hi2kG6qXc4aTHrpikZkYiJLAGe5L1HWfo8deWx761CZapVpkqRT5tZM2jAJjLpbdD74A5XaJoNQq4dGX5LhBpUB8Pi7";
+        let packed = debug_config_v1()
+            .to_string(ConfigSaveFormat::MessagePackBase58)
+            .unwrap();
+        assert_eq!(packed, expected_v1);
+    }
+
+    #[test]
+    fn config_rejects_combining_use_native_tls_and_tls_backend() {
+        let toml = r#"version = "2"
+[psono_settings]
+api_key_id = "0e1ed23d-cac8-4a04-868b-275bf43b81cd"
+api_secret_key_hex = "acf25040d90e3c73abf1c395e7262bc3b5f9b1e35b96c74dcf72faba4663e98b"
+server_url = "https://www.psono.pw/server"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+use_native_tls = true
+tls_backend = "rustls"
+"#;
+
+        let err = ConfigLoader::from_str(toml, ConfigSaveFormat::Toml).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("use_native_tls cannot be combined with tls_backend"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn config_v1_rejects_v2_only_tls_fields() {
+        for field in ["tls_backend = \"rustls\"", "tls_root_store = \"system\""] {
+            let toml = format!(
+                r#"version = "1"
+[psono_settings]
+api_key_id = "0e1ed23d-cac8-4a04-868b-275bf43b81cd"
+api_secret_key_hex = "acf25040d90e3c73abf1c395e7262bc3b5f9b1e35b96c74dcf72faba4663e98b"
+server_url = "https://www.psono.pw/server"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+{field}
+"#
+            );
+
+            let err = ConfigLoader::from_str(&toml, ConfigSaveFormat::Toml).unwrap_err();
+            assert!(
+                err.to_string().contains("version = \"2\""),
+                "expected actionable version error for {field}, got: {err:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_future_version_suggests_updating_psonoci() {
+        let toml = r#"version = "3"
+[psono_settings]
+api_key_id = "0e1ed23d-cac8-4a04-868b-275bf43b81cd"
+api_secret_key_hex = "acf25040d90e3c73abf1c395e7262bc3b5f9b1e35b96c74dcf72faba4663e98b"
+server_url = "https://www.psono.pw/server"
+"#;
+
+        let err = ConfigLoader::from_str(toml, ConfigSaveFormat::Toml).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("update psonoci to read this config"),
+            "expected upgrade hint, got: {err:#}"
+        );
+    }
+
+    #[test]
+    fn tls_root_store_round_trips_with_and_without_tls_backend() {
+        use ConfigSaveFormat::{MessagePackBase58, Toml};
+
+        let mut config_only_root_store = debug_config_v1();
+        config_only_root_store
+            .http_options
+            .pem_root_certificate_path = Some(PathBuf::from("/etc/ssl/custom-ca.pem"));
+        config_only_root_store.http_options.tls_root_store = Some(TlsRootStore::CustomOnly);
+
+        let toml = config_only_root_store.to_string(Toml).unwrap();
+        let packed = config_only_root_store.to_string(MessagePackBase58).unwrap();
+        assert!(
+            toml.contains("version = \"2\""),
+            "expected V2 TOML when tls_root_store is set: {toml}"
+        );
+        assert_eq!(
+            ConfigLoader::from_str(&toml, Toml).unwrap(),
+            config_only_root_store
+        );
+        assert_eq!(
+            ConfigLoader::from_str(&packed, MessagePackBase58).unwrap(),
+            config_only_root_store
+        );
+
+        let mut config_both = debug_config_v1();
+        config_both.http_options.tls_backend = Some(TlsBackend::Rustls);
+        config_both.http_options.tls_root_store = Some(TlsRootStore::System);
+
+        let toml = config_both.to_string(Toml).unwrap();
+        let packed = config_both.to_string(MessagePackBase58).unwrap();
+        assert!(
+            toml.contains("version = \"2\""),
+            "expected V2 TOML when tls_backend/tls_root_store are set: {toml}"
+        );
+        assert_eq!(ConfigLoader::from_str(&toml, Toml).unwrap(), config_both);
+        assert_eq!(
+            ConfigLoader::from_str(&packed, MessagePackBase58).unwrap(),
+            config_both
+        );
+
+        let default_toml = debug_config_v1().to_string(Toml).unwrap();
+        assert!(
+            default_toml.contains("version = \"1\""),
+            "expected V1 TOML when new TLS options are unset: {default_toml}"
+        );
+    }
+
+    #[test]
+    fn custom_only_always_requires_verification() {
+        let mut config = debug_config_v1();
+        config.http_options.danger_disable_tls_verification = true;
+        config.http_options.tls_root_store = Some(TlsRootStore::CustomOnly);
+        for path in [None, Some(PathBuf::from("custom.pem"))] {
+            config.http_options.pem_root_certificate_path = path;
+            for format in [ConfigSaveFormat::Toml, ConfigSaveFormat::MessagePackBase58] {
+                let serialized = config.to_string(format).unwrap();
+                let err = ConfigLoader::from_str(&serialized, format).unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains("cannot be combined with danger_disable_tls_verification"),
+                    "{err:#}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn config_rejects_custom_only_root_store_without_custom_certs() {
+        let toml = r#"version = "2"
+[psono_settings]
+api_key_id = "0e1ed23d-cac8-4a04-868b-275bf43b81cd"
+api_secret_key_hex = "acf25040d90e3c73abf1c395e7262bc3b5f9b1e35b96c74dcf72faba4663e98b"
+server_url = "https://www.psono.pw/server"
+
+[http_options]
+timeout = 60
+max_redirects = 0
+tls_root_store = "custom-only"
+"#;
+
+        let err = ConfigLoader::from_str(toml, ConfigSaveFormat::Toml).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("tls_root_store = \"custom-only\" requires"),
+            "unexpected error: {err:#}"
+        );
     }
 
     #[test]

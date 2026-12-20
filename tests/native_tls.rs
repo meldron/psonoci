@@ -8,7 +8,7 @@ use openssl::ssl::{SslAcceptor, SslMethod};
 use openssl::x509::extension::SubjectAlternativeName;
 use openssl::x509::{X509, X509NameBuilder};
 use psonoci::api::make_request;
-use psonoci::config::HttpOptions;
+use psonoci::config::{HttpOptions, TlsBackend, TlsRootStore};
 use reqwest::Method;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -148,6 +148,7 @@ fn spawn_local_https_server() -> (X509, u16, std::thread::JoinHandle<()>) {
 fn make_request_rustls_accepts_invalid_certs_when_verification_disabled() {
     let (_cert, port, server) = spawn_local_https_server();
     let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Rustls),
         danger_disable_tls_verification: true,
         timeout: 10,
         ..HttpOptions::default()
@@ -167,6 +168,7 @@ fn make_request_rustls_verifies_with_custom_pem_root() {
     std::fs::write(&pem_path, cert.to_pem().unwrap()).unwrap();
 
     let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Rustls),
         pem_root_certificate_path: Some(pem_path),
         timeout: 10,
         ..HttpOptions::default()
@@ -186,7 +188,83 @@ fn make_request_native_tls_verifies_with_custom_der_root() {
     std::fs::write(&der_path, cert.to_der().unwrap()).unwrap();
 
     let options = HttpOptions {
-        use_native_tls: true,
+        tls_backend: Some(TlsBackend::Native),
+        der_root_certificate_path: Some(der_path),
+        timeout: 10,
+        ..HttpOptions::default()
+    };
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+
+    let body = make_request(&options, url, Method::GET, None).unwrap();
+    assert_eq!(body, b"ok");
+    server.join().unwrap();
+}
+
+#[test]
+fn make_request_custom_only_root_store_works_for_rustls_and_native() {
+    let (cert, port, server) = spawn_local_https_server();
+    let dir = tempfile::tempdir().unwrap();
+    let pem_path = dir.path().join("root.pem");
+    std::fs::write(&pem_path, cert.to_pem().unwrap()).unwrap();
+
+    let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Rustls),
+        tls_root_store: Some(TlsRootStore::CustomOnly),
+        pem_root_certificate_path: Some(pem_path),
+        timeout: 10,
+        ..HttpOptions::default()
+    };
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+
+    let body = make_request(&options, url, Method::GET, None).unwrap();
+    assert_eq!(body, b"ok");
+    server.join().unwrap();
+
+    let (cert, port, server) = spawn_local_https_server();
+    let der_path = dir.path().join("root.der");
+    std::fs::write(&der_path, cert.to_der().unwrap()).unwrap();
+
+    let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Native),
+        tls_root_store: Some(TlsRootStore::CustomOnly),
+        der_root_certificate_path: Some(der_path),
+        timeout: 10,
+        ..HttpOptions::default()
+    };
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+
+    let body = make_request(&options, url, Method::GET, None).unwrap();
+    assert_eq!(body, b"ok");
+    server.join().unwrap();
+}
+
+#[test]
+fn make_request_bundled_root_store_merges_custom_roots_for_rustls_and_native() {
+    let (cert, port, server) = spawn_local_https_server();
+    let dir = tempfile::tempdir().unwrap();
+    let pem_path = dir.path().join("root.pem");
+    std::fs::write(&pem_path, cert.to_pem().unwrap()).unwrap();
+
+    let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Rustls),
+        tls_root_store: Some(TlsRootStore::Bundled),
+        pem_root_certificate_path: Some(pem_path),
+        timeout: 10,
+        ..HttpOptions::default()
+    };
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+
+    let body = make_request(&options, url, Method::GET, None).unwrap();
+    assert_eq!(body, b"ok");
+    server.join().unwrap();
+
+    let (cert, port, server) = spawn_local_https_server();
+    let der_path = dir.path().join("root.der");
+    std::fs::write(&der_path, cert.to_der().unwrap()).unwrap();
+
+    let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Native),
+        tls_root_store: Some(TlsRootStore::Bundled),
         der_root_certificate_path: Some(der_path),
         timeout: 10,
         ..HttpOptions::default()

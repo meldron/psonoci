@@ -14,6 +14,8 @@ use reqwest::Method;
 use reqwest::blocking::{Client, ClientBuilder};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
 use reqwest::redirect::Policy;
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +23,7 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::config::{Config, HttpOptions};
+use crate::config::{Config, HttpOptions, TlsBackend, TlsRootStore};
 use crate::crypto::{create_nonce_hex, open_secret_box, seal_secret_box_hex};
 use crate::sensitive::SensitiveString;
 use crate::totp::{is_valid_totp_algorithm, is_valid_totp_digit};
@@ -304,21 +306,82 @@ impl EncryptedResponse {
     }
 }
 
-fn load_root_certificate(encoding: CertificateEncoding, path: &PathBuf) -> Result<Certificate> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolvedTlsBackend {
+    Native,
+    Rustls,
+}
+
+pub(crate) fn resolve_tls_backend(options: &HttpOptions) -> ResolvedTlsBackend {
+    match options.tls_backend {
+        Some(TlsBackend::Native) => ResolvedTlsBackend::Native,
+        None if options.use_native_tls => ResolvedTlsBackend::Native,
+        Some(TlsBackend::Auto | TlsBackend::Rustls) | None => ResolvedTlsBackend::Rustls,
+    }
+}
+
+#[derive(Debug)]
+struct LoadedCustomRoot {
+    reqwest: Certificate,
+    der: CertificateDer<'static>,
+}
+
+fn load_custom_root_certificate(
+    encoding: CertificateEncoding,
+    path: &PathBuf,
+) -> Result<Vec<LoadedCustomRoot>> {
     let mut buf = Vec::new();
     File::open(path)
         .context(CERTIFICATE_ERROR_OPEN)?
         .read_to_end(&mut buf)
         .context(CERTIFICATE_ERROR_READ)?;
 
-    let cert_result = match encoding {
-        CertificateEncoding::Der => Certificate::from_der(&buf),
-        CertificateEncoding::Pem => Certificate::from_pem(&buf),
-    };
+    match encoding {
+        CertificateEncoding::Der => {
+            let cert = Certificate::from_der(&buf).context(CERTIFICATE_ERROR_DECODE)?;
+            Ok(vec![LoadedCustomRoot {
+                reqwest: cert,
+                der: CertificateDer::from(buf),
+            }])
+        }
+        CertificateEncoding::Pem => {
+            let der = CertificateDer::from_pem_slice(&buf).context(CERTIFICATE_ERROR_DECODE)?;
+            let cert = Certificate::from_der(der.as_ref()).context(CERTIFICATE_ERROR_DECODE)?;
+            Ok(vec![LoadedCustomRoot { reqwest: cert, der }])
+        }
+    }
+}
 
-    let cert = cert_result.context(CERTIFICATE_ERROR_DECODE)?;
+fn load_custom_root_certificates(options: &HttpOptions) -> Result<Vec<LoadedCustomRoot>> {
+    let mut custom_roots = Vec::new();
 
-    Ok(cert)
+    if let Some(cert_der_path) = &options.der_root_certificate_path {
+        let certs_der = load_custom_root_certificate(CertificateEncoding::Der, cert_der_path)
+            .context("adding DER root certificate failed")?;
+        custom_roots.extend(certs_der);
+    }
+
+    if let Some(cert_pem_path) = &options.pem_root_certificate_path {
+        let certs_pem = load_custom_root_certificate(CertificateEncoding::Pem, cert_pem_path)
+            .context("adding PEM root certificate failed")?;
+        custom_roots.extend(certs_pem);
+    }
+
+    Ok(custom_roots)
+}
+
+fn build_rustls_bundled_root_store(
+    custom_roots: &[LoadedCustomRoot],
+) -> Result<rustls::RootCertStore> {
+    let mut root_store = rustls::RootCertStore::empty();
+    // Preserve Mozilla out-of-band name constraints (e.g. TUBITAK's `.tr` restriction).
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for root in custom_roots {
+        root_store
+            .add(root.der.clone())
+            .context("adding custom root certificate to rustls store failed")?;
+    }
+    Ok(root_store)
 }
 
 fn default_rustls_crypto_provider() -> rustls::crypto::CryptoProvider {
@@ -347,38 +410,234 @@ fn default_rustls_crypto_provider() -> rustls::crypto::CryptoProvider {
     }
 }
 
+fn build_rustls_bundled_config(custom_roots: &[LoadedCustomRoot]) -> Result<rustls::ClientConfig> {
+    let root_store = build_rustls_bundled_root_store(custom_roots)?;
+    let provider = std::sync::Arc::new(default_rustls_crypto_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("configuring rustls protocol versions failed")?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    // Preserve HTTP/2 negotiation when using tls_backend_preconfigured().
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+fn load_unconstrained_bundled_mozilla_roots() -> Result<&'static [Certificate]> {
+    static BUNDLED_ROOTS: std::sync::OnceLock<std::result::Result<Vec<Certificate>, String>> =
+        std::sync::OnceLock::new();
+    let roots = BUNDLED_ROOTS.get_or_init(|| {
+        // native-tls cannot enforce out-of-band Mozilla name constraints, so omit
+        // any bundled root that relies on them.
+        let constrained_anchors: Vec<(&[u8], &[u8])> = webpki_roots::TLS_SERVER_ROOTS
+            .iter()
+            .filter(|anchor| anchor.name_constraints.is_some())
+            .map(|anchor| {
+                (
+                    anchor.subject.as_ref(),
+                    anchor.subject_public_key_info.as_ref(),
+                )
+            })
+            .collect();
+
+        let mut filtered = Vec::with_capacity(webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
+        for cert_der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+            let mut store = rustls::RootCertStore::empty();
+            store
+                .add(cert_der.clone())
+                .map_err(|err| format!("parsing bundled Mozilla root certificate failed: {err}"))?;
+            let is_constrained = store.roots.iter().any(|anchor| {
+                constrained_anchors.contains(&(
+                    anchor.subject.as_ref(),
+                    anchor.subject_public_key_info.as_ref(),
+                ))
+            });
+            if is_constrained {
+                continue;
+            }
+            let cert = Certificate::from_der(cert_der.as_ref()).map_err(|err| {
+                format!("loading bundled Mozilla root certificate failed: {err:#}")
+            })?;
+            filtered.push(cert);
+        }
+
+        Ok(filtered)
+    });
+    roots
+        .as_ref()
+        .map(Vec::as_slice)
+        .map_err(|error| anyhow!("{error}"))
+}
+
 pub(crate) fn configure_tls(
     builder: ClientBuilder,
     options: &HttpOptions,
 ) -> Result<ClientBuilder> {
-    let mut roots = Vec::new();
-    if let Some(path) = &options.der_root_certificate_path {
-        roots.push(
-            load_root_certificate(CertificateEncoding::Der, path)
-                .context("adding DER root certificate failed")?,
-        );
-    }
-    if let Some(path) = &options.pem_root_certificate_path {
-        roots.push(
-            load_root_certificate(CertificateEncoding::Pem, path)
-                .context("adding PEM root certificate failed")?,
-        );
+    options.validate()?;
+
+    if options.tls_backend.is_none() && options.use_native_tls {
+        static WARN_DEPRECATED_NATIVE_TLS: std::sync::Once = std::sync::Once::new();
+        WARN_DEPRECATED_NATIVE_TLS.call_once(|| {
+            eprintln!(
+                "psonoci warning: --use-native-tls / use_native_tls is deprecated; use --tls-backend native (or tls_backend = \"native\") instead"
+            );
+        });
     }
 
+    let custom_roots = load_custom_root_certificates(options)?;
+    let root_store = options.tls_root_store.unwrap_or(TlsRootStore::Auto);
     let builder = builder
         .tls_danger_accept_invalid_certs(options.danger_disable_tls_verification)
         .tls_danger_accept_invalid_hostnames(options.danger_disable_tls_verification);
 
-    let builder = if options.use_native_tls {
-        builder.tls_backend_native()
-    } else {
-        static INSTALL_PROVIDER: std::sync::Once = std::sync::Once::new();
-        INSTALL_PROVIDER.call_once(|| {
-            let _ = default_rustls_crypto_provider().install_default();
-        });
-        builder.tls_backend_rustls()
+    let backend = resolve_tls_backend(options);
+    let builder = match backend {
+        ResolvedTlsBackend::Native => builder.tls_backend_native(),
+        ResolvedTlsBackend::Rustls => {
+            static INSTALL_PROVIDER: std::sync::Once = std::sync::Once::new();
+            INSTALL_PROVIDER.call_once(|| {
+                let _ = default_rustls_crypto_provider().install_default();
+            });
+            builder.tls_backend_rustls()
+        }
     };
-    Ok(builder.tls_certs_merge(roots))
+
+    #[cfg(target_os = "linux")]
+    let root_store = match root_store {
+        TlsRootStore::Auto | TlsRootStore::System => {
+            let explicit = std::env::var_os("SSL_CERT_FILE").is_some()
+                || std::env::var_os("SSL_CERT_DIR").is_some();
+            if explicit || options.danger_disable_tls_verification {
+                TlsRootStore::System
+            } else {
+                linux_default_root_store(root_store, linux_has_system_roots(backend))?
+            }
+        }
+        other => other,
+    };
+
+    // A preconfigured rustls client would replace reqwest's verification flags.
+    if root_store == TlsRootStore::Bundled
+        && backend == ResolvedTlsBackend::Rustls
+        && !options.danger_disable_tls_verification
+    {
+        return Ok(builder.tls_backend_preconfigured(build_rustls_bundled_config(&custom_roots)?));
+    }
+    let roots = custom_roots.into_iter().map(|root| root.reqwest);
+    if options.danger_disable_tls_verification {
+        return Ok(builder.tls_certs_merge(roots));
+    }
+    match root_store {
+        TlsRootStore::Auto | TlsRootStore::System => Ok(builder.tls_certs_merge(roots)),
+        TlsRootStore::CustomOnly => Ok(builder.tls_certs_only(roots)),
+        TlsRootStore::Bundled => {
+            let bundled = load_unconstrained_bundled_mozilla_roots()?;
+            Ok(builder.tls_certs_only(bundled.iter().cloned().chain(roots)))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_cert_file(path: &std::path::Path, backend: ResolvedTlsBackend) -> Result<()> {
+    if !path.metadata()?.is_file() {
+        bail!("expected a regular certificate file");
+    }
+    match backend {
+        ResolvedTlsBackend::Rustls => {
+            let roots = rustls_native_certs::load_certs_from_paths(Some(path), None);
+            validate_rustls_roots(roots)
+        }
+        ResolvedTlsBackend::Native => {
+            // Use the same parser as native TLS, including OpenSSL trust attributes
+            // in BEGIN TRUSTED CERTIFICATE blocks.
+            use openssl::x509::store::{X509Lookup, X509StoreBuilder};
+            let mut store = X509StoreBuilder::new()?;
+            let file = path
+                .to_str()
+                .context("certificate path must be UTF-8 for OpenSSL")?;
+            store
+                .add_lookup(X509Lookup::file())?
+                .load_cert_file(file, openssl::ssl::SslFiletype::PEM)?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_rustls_roots(roots: rustls_native_certs::CertificateResult) -> Result<()> {
+    if let Some(error) = roots.errors.into_iter().next() {
+        return Err(error.into());
+    }
+    let mut store = rustls::RootCertStore::empty();
+    for cert in roots.certs {
+        store.add(cert)?;
+    }
+    if store.is_empty() {
+        bail!("no usable CA certificates found");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_cert_dir(path: &std::path::Path, backend: ResolvedTlsBackend) -> Result<()> {
+    if backend == ResolvedTlsBackend::Rustls {
+        return validate_rustls_roots(rustls_native_certs::load_certs_from_paths(None, Some(path)));
+    }
+    // OpenSSL looks up CAs by subject hash (e.g. 0123abcd.0).
+    let mut found = false;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((hash, index)) = name.to_str().and_then(|s| s.split_once('.')) else {
+            continue;
+        };
+        if hash.len() == 8
+            && hash.bytes().all(|c| c.is_ascii_hexdigit())
+            && index.parse::<u32>().is_ok()
+        {
+            validate_linux_cert_file(&entry.path(), backend)
+                .with_context(|| format!("failed to load '{}'", entry.path().display()))?;
+            found = true;
+        }
+    }
+    if !found {
+        bail!("no hashed CA certificates found (run openssl rehash)");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_has_system_roots(backend: ResolvedTlsBackend) -> bool {
+    static RUSTLS_ROOTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static NATIVE_ROOTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match backend {
+        ResolvedTlsBackend::Rustls => {
+            *RUSTLS_ROOTS.get_or_init(|| !rustls_native_certs::load_native_certs().certs.is_empty())
+        }
+        ResolvedTlsBackend::Native => *NATIVE_ROOTS.get_or_init(|| {
+            let probe = openssl_probe::probe();
+            probe
+                .cert_file
+                .is_some_and(|path| validate_linux_cert_file(&path, backend).is_ok())
+                || probe
+                    .cert_dir
+                    .iter()
+                    .any(|dir| validate_linux_cert_dir(dir, backend).is_ok())
+        }),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_default_root_store(requested: TlsRootStore, has_roots: bool) -> Result<TlsRootStore> {
+    if has_roots {
+        return Ok(TlsRootStore::System);
+    }
+    if requested == TlsRootStore::System {
+        bail!(
+            "no system root certificates found and bundled root certificate fallback is disabled (tls_root_store = \"system\")"
+        );
+    }
+    Ok(TlsRootStore::Bundled)
 }
 
 pub fn make_request(
@@ -2097,6 +2356,8 @@ mod tests {
             pem_root_certificate_path: None,
             timeout: 60,
             use_native_tls: false,
+            tls_backend: None,
+            tls_root_store: None,
         }
     }
 
@@ -2241,7 +2502,7 @@ mod tests {
     fn load_root_certificate__pem_success() {
         let cert_path = get_bad_ssl_cert_path();
 
-        let result = load_root_certificate(CertificateEncoding::Pem, &cert_path);
+        let result = load_custom_root_certificate(CertificateEncoding::Pem, &cert_path);
 
         assert!(result.is_ok())
     }
@@ -2251,7 +2512,7 @@ mod tests {
     fn load_root_certificate__request_der_supply_pem() {
         let cert_path = get_bad_ssl_cert_path();
 
-        let result = load_root_certificate(CertificateEncoding::Der, &cert_path);
+        let result = load_custom_root_certificate(CertificateEncoding::Der, &cert_path);
 
         assert!(result.is_err());
         assert_eq!(
@@ -2945,5 +3206,106 @@ mod tests {
         ] {
             assert!(Secret::transform(payload).is_err());
         }
+    }
+
+    #[test]
+    fn resolve_tls_backend_selection_matrix() {
+        let mut options = debug_http_options();
+        assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Rustls);
+
+        options.use_native_tls = true;
+        assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Native);
+
+        options.danger_disable_tls_verification = true;
+        assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Native);
+
+        options.use_native_tls = false;
+        for backend in [None, Some(TlsBackend::Auto), Some(TlsBackend::Rustls)] {
+            options.tls_backend = backend;
+            assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Rustls);
+        }
+
+        options.tls_backend = Some(TlsBackend::Auto);
+        options.danger_disable_tls_verification = false;
+        assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Rustls);
+
+        options.tls_backend = Some(TlsBackend::Native);
+        assert_eq!(resolve_tls_backend(&options), ResolvedTlsBackend::Native);
+    }
+
+    #[test]
+    fn configure_tls_rejects_conflicting_native_flag_and_backend() {
+        let mut options = debug_http_options();
+        options.use_native_tls = true;
+        options.tls_backend = Some(TlsBackend::Rustls);
+
+        let err = configure_tls(Client::builder(), &options).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("use_native_tls cannot be combined with tls_backend"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_auto_only_falls_back_when_system_roots_are_absent() {
+        assert_eq!(
+            linux_default_root_store(TlsRootStore::Auto, true).unwrap(),
+            TlsRootStore::System
+        );
+        assert_eq!(
+            linux_default_root_store(TlsRootStore::Auto, false).unwrap(),
+            TlsRootStore::Bundled
+        );
+        assert_eq!(
+            linux_default_root_store(TlsRootStore::System, true).unwrap(),
+            TlsRootStore::System
+        );
+    }
+
+    #[test]
+    fn bundled_rustls_config_advertises_h2_and_http11_alpn() {
+        let config = build_rustls_bundled_config(&[]).unwrap();
+        assert_eq!(
+            config.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
+    }
+
+    #[test]
+    fn bundled_roots_preserve_name_constraints_for_rustls_and_omit_them_for_native() {
+        let constrained_count = webpki_roots::TLS_SERVER_ROOTS
+            .iter()
+            .filter(|anchor| anchor.name_constraints.is_some())
+            .count();
+        assert!(
+            constrained_count > 0,
+            "expected webpki-roots to include at least one name-constrained trust anchor"
+        );
+
+        let rustls_store = build_rustls_bundled_root_store(&[]).unwrap();
+        let rustls_constrained_count = rustls_store
+            .roots
+            .iter()
+            .filter(|anchor| anchor.name_constraints.is_some())
+            .count();
+        assert_eq!(rustls_constrained_count, constrained_count);
+
+        let native_roots = load_unconstrained_bundled_mozilla_roots().unwrap();
+        assert_eq!(
+            native_roots.len(),
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS.len() - constrained_count
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_system_root_store_rejects_bundled_fallback() {
+        let err = linux_default_root_store(TlsRootStore::System, false).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("bundled root certificate fallback is disabled")
+        );
     }
 }
