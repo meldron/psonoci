@@ -1,3 +1,23 @@
+# Unreleased
+
+## TLS upgrade notes
+
+- **Rustls now trusts system certificates by default.** To keep using the bundled Mozilla roots, set `--tls-root-store bundled` or `PSONO_CI_TLS_ROOT_STORE=bundled`. On Linux, the default `auto` mode falls back to Mozilla roots if it finds no system roots. Use `system` to disable this fallback.
+- On Linux, `auto` and `system` now fail if an explicit `SSL_CERT_FILE` or any directory in `SSL_CERT_DIR` cannot be loaded, even if another source works. Fix or unset invalid paths. For native TLS, prepare certificate directories with `openssl rehash`.
+- CLI flags and environment variables for the TLS backend, trust store and PEM or DER certificate paths override the corresponding settings in TOML and packed configs.
+- Replace the deprecated `--use-native-tls` flag with `--tls-backend native`. Disabling certificate verification no longer switches from Rustls to native TLS.
+- Existing version 1 configs still work. To save `tls_backend` or `tls_root_store` in TOML, set `version = "2"` at the top level and add the settings under `[http_options]`. Replace `use_native_tls = true` with `tls_backend = "native"`. Upgrade all clients before sharing version 2 TOML or packed configs.
+
+## HTTP client and certificates
+
+- Upgraded reqwest from 0.12.28 to 0.13.5. API requests and device onboarding now share the same TLS settings. Select `auto` (Rustls), `rustls` or `native` with `--tls-backend` or `PSONO_CI_TLS_BACKEND`.
+- PEM files can now contain multiple certificates. Use `--tls-root-store custom-only` to trust only the supplied PEM or DER certificates. This mode requires at least one certificate and rejects disabled verification.
+- Rustls uses AWS-LC on 64-bit Linux, macOS and Windows MSVC release targets. ARMv7 and Windows GNU use ring.
+
+## Release SBOM
+
+- CycloneDX SBOMs now list AWS-LC separately on targets that link it. The entry records the native version, source commit, license, checksums and dependency from `aws-lc-sys`. Release checks reject mismatches between the linked archive, the locked registry package and the SBOM.
+
 # v0.7.0 (`2026-11-08`)
 
 - Added: GitLab releases now include the static `armv7-unknown-linux-musleabihf` build, with its signed archive and SBOM, matching GitHub target coverage.

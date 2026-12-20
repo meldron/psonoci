@@ -83,7 +83,7 @@ Options:
       --max-redirects <MAX_REDIRECTS>
           Maximum numbers of redirects [env: PSONO_CI_MAX_REDIRECTS=] [default: 0]
       --use-native-tls
-          Use native TLS implementation (for linux musl builds a vendored openssl is used)
+          Deprecated: use --tls-backend native instead
       --danger-disable-tls-verification
           DANGER: completely disables all TLS (common name and certificate) verification. You should
           not use this. A better approach is just using plain http so there's no false sense of
@@ -94,6 +94,12 @@ Options:
       --pem-root-certificate-path <PEM_ROOT_CERTIFICATE_PATH>
           Path to a pem encoded root certificate which should be added to the trust store [env:
           PSONO_CI_ADD_PEM_ROOT_CERTIFICATE_PATH=]
+      --tls-backend <TLS_BACKEND>
+          Select the TLS backend (defaults to auto) [env: PSONO_CI_TLS_BACKEND=] [possible values:
+          auto, rustls, native]
+      --tls-root-store <TLS_ROOT_STORE>
+          Select the TLS root certificate store (defaults to auto) [env: PSONO_CI_TLS_ROOT_STORE=]
+          [possible values: auto, system, bundled, custom-only]
       --config-packed <config_packed>
           psonci config as packed string [env: PSONO_CI_CONFIG_PACKED=]
   -c, --config-path <config_path>
@@ -142,6 +148,54 @@ JSON. `secret get <uuid> json` returns their original payload, and `api-key
 secrets` includes them with `secret_type: "Unknown"` and a `raw` object. Typed
 updates to these secrets are refused. Supported secret types keep their
 existing JSON format. Invalid known fields and decryption errors still fail.
+
+### TLS settings
+
+API requests and onboarding use Rustls by default (`--tls-backend auto`).
+To choose a backend explicitly, pass `--tls-backend rustls` or
+`--tls-backend native`, or set `PSONO_CI_TLS_BACKEND`. Disabling certificate
+verification no longer switches the backend. The legacy `--use-native-tls`
+flag is deprecated and conflicts with `--tls-backend`.
+
+Choose a trust store with `--tls-root-store` or `PSONO_CI_TLS_ROOT_STORE`.
+
+| Store | Trusted roots |
+| --- | --- |
+| `auto` (default) | System roots. On Linux without a system CA bundle, use the bundled Mozilla roots. |
+| `system` | System roots with no bundled fallback. |
+| `bundled` | Mozilla roots. Native TLS omits roots that require additional name constraints it cannot enforce. |
+| `custom-only` | Only the supplied PEM or DER certificates. Requires at least one certificate and rejects disabled verification. |
+
+All modes accept additional roots via `--pem-root-certificate-path` (one
+certificate or a PEM bundle) and `--der-root-certificate-path` (one
+certificate). CLI and environment settings for the backend, store and
+certificate paths override the corresponding saved values.
+
+On Linux, `auto` and `system` validate `SSL_CERT_FILE` and every directory in
+the colon-separated `SSL_CERT_DIR`. A missing, unreadable or unusable source
+stops the request even if another source is valid. Native TLS expects an
+OpenSSL hash directory prepared with `openssl rehash`. The `bundled` and
+`custom-only` modes ignore these system paths.
+
+To migrate a saved TOML config, set the top-level `version` to `"2"`, keep
+your existing `[psono_settings]` and update `[http_options]`. Remove
+`use_native_tls` when setting `tls_backend`. For example, to trust only an
+internal CA, use the following settings.
+
+```toml
+version = "2"
+
+# Keep the existing [psono_settings] section here.
+
+[http_options]
+max_redirects = 0
+tls_backend = "rustls"
+tls_root_store = "custom-only"
+pem_root_certificate_path = "/etc/psonoci/internal-ca.pem"
+```
+
+Existing v1 files and packed configs remain readable. Saving or packing a
+config with either new TLS selector emits v2, which older clients reject.
 
 ## Onboard
 
