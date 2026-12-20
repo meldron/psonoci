@@ -321,6 +321,66 @@ fn load_root_certificate(encoding: CertificateEncoding, path: &PathBuf) -> Resul
     Ok(cert)
 }
 
+fn default_rustls_crypto_provider() -> rustls::crypto::CryptoProvider {
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "windows", target_env = "msvc")
+        )
+    ))]
+    {
+        rustls::crypto::aws_lc_rs::default_provider()
+    }
+
+    #[cfg(not(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "windows", target_env = "msvc")
+        )
+    )))]
+    {
+        rustls::crypto::ring::default_provider()
+    }
+}
+
+pub(crate) fn configure_tls(
+    builder: ClientBuilder,
+    options: &HttpOptions,
+) -> Result<ClientBuilder> {
+    let mut roots = Vec::new();
+    if let Some(path) = &options.der_root_certificate_path {
+        roots.push(
+            load_root_certificate(CertificateEncoding::Der, path)
+                .context("adding DER root certificate failed")?,
+        );
+    }
+    if let Some(path) = &options.pem_root_certificate_path {
+        roots.push(
+            load_root_certificate(CertificateEncoding::Pem, path)
+                .context("adding PEM root certificate failed")?,
+        );
+    }
+
+    let builder = builder
+        .tls_danger_accept_invalid_certs(options.danger_disable_tls_verification)
+        .tls_danger_accept_invalid_hostnames(options.danger_disable_tls_verification);
+
+    let builder = if options.use_native_tls {
+        builder.tls_backend_native()
+    } else {
+        static INSTALL_PROVIDER: std::sync::Once = std::sync::Once::new();
+        INSTALL_PROVIDER.call_once(|| {
+            let _ = default_rustls_crypto_provider().install_default();
+        });
+        builder.tls_backend_rustls()
+    };
+    Ok(builder.tls_certs_merge(roots))
+}
+
 pub fn make_request(
     http_options: &HttpOptions,
     url: Url,
@@ -335,34 +395,11 @@ pub fn make_request(
     let mut headers = HeaderMap::new();
     headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_NAME));
 
-    let mut client_builder: ClientBuilder = Client::builder()
+    let client_builder: ClientBuilder = Client::builder()
         .redirect(redirect_policy)
         .timeout(Duration::from_secs(http_options.timeout as u64));
 
-    if let Some(cert_der_path) = &http_options.der_root_certificate_path {
-        let cert_der = load_root_certificate(CertificateEncoding::Der, cert_der_path)
-            .context("adding DER root certificate failed")?;
-        client_builder = client_builder.add_root_certificate(cert_der);
-    }
-
-    if let Some(cert_pem_path) = &http_options.pem_root_certificate_path {
-        let cert_pem = load_root_certificate(CertificateEncoding::Pem, cert_pem_path)
-            .context("adding PEM root certificate failed")?;
-        client_builder = client_builder.add_root_certificate(cert_pem);
-    }
-
-    // we always use native-tls for making dangerous calls
-    // because right now rust-tls cannot handle all of them
-    if http_options.use_native_tls || http_options.danger_disable_tls_verification {
-        client_builder = client_builder
-            .use_native_tls()
-            .danger_accept_invalid_certs(http_options.danger_disable_tls_verification)
-            .danger_accept_invalid_hostnames(http_options.danger_disable_tls_verification);
-    } else {
-        client_builder = client_builder.use_rustls_tls();
-    }
-
-    let client = client_builder
+    let client = configure_tls(client_builder, http_options)?
         .build()
         .context("building reqwest client failed")?;
 

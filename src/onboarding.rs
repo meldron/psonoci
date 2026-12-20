@@ -18,7 +18,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::{TerminalOptions, Viewport};
-use reqwest::Certificate;
 use reqwest::blocking::{Client, ClientBuilder};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
 use reqwest::redirect::Policy;
@@ -28,7 +27,7 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::api::{USER_AGENT_NAME, parse_url};
+use crate::api::{USER_AGENT_NAME, configure_tls, parse_url};
 use crate::config::{Config, ConfigSaveFormat, HttpOptions, PsonoSettings};
 use crate::crypto::{NONCE_LENGTH, create_nonce_hex, open_secret_box, seal_secret_box_hex};
 use crate::opt::{OnboardCommand, OnboardOutputFormat};
@@ -674,33 +673,12 @@ fn build_http_client(http_options: &HttpOptions) -> Result<Client> {
     headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_NAME));
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
 
-    let mut client_builder = ClientBuilder::new()
+    let client_builder = ClientBuilder::new()
         .redirect(redirect_policy)
         .timeout(Duration::from_secs(http_options.timeout as u64))
         .default_headers(headers);
 
-    if let Some(cert_der_path) = &http_options.der_root_certificate_path {
-        let cert_der = std::fs::read(cert_der_path).context("could not read certificate")?;
-        let cert = Certificate::from_der(&cert_der).context("could not decode certificate")?;
-        client_builder = client_builder.add_root_certificate(cert);
-    }
-
-    if let Some(cert_pem_path) = &http_options.pem_root_certificate_path {
-        let cert_pem = std::fs::read(cert_pem_path).context("could not read certificate")?;
-        let cert = Certificate::from_pem(&cert_pem).context("could not decode certificate")?;
-        client_builder = client_builder.add_root_certificate(cert);
-    }
-
-    if http_options.use_native_tls || http_options.danger_disable_tls_verification {
-        client_builder = client_builder
-            .use_native_tls()
-            .danger_accept_invalid_certs(http_options.danger_disable_tls_verification)
-            .danger_accept_invalid_hostnames(http_options.danger_disable_tls_verification);
-    } else {
-        client_builder = client_builder.use_rustls_tls();
-    }
-
-    client_builder
+    configure_tls(client_builder, http_options)?
         .build()
         .context("building reqwest client failed")
 }

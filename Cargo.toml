@@ -22,12 +22,21 @@ rand = "0.8"
 rayon = "1.11"
 rmp = "0.8"
 rmp-serde = "1.1"
-reqwest = { version = "0.12", features = [
+# Use rustls with aws-lc-rs (non-FIPS) on supported 64-bit targets, falling back
+# to ring on targets without pregenerated aws-lc-sys support (e.g. armv7, windows-gnu).
+# Keep native-tls without ALPN to match the previous reqwest 0.12 behavior.
+reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
-    "native-tls-vendored",
-    "rustls-tls",
+    "charset",
+    "http2",
     "json",
+    "native-tls-vendored-no-alpn",
+    "rustls-no-provider",
+    "system-proxy",
 ] }
+rustls = { version = "0.23", default-features = false }
+webpki-root-certs = "1.0.12"
+webpki-roots = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 
@@ -52,6 +61,17 @@ ratatui = { version = "0.30.0", features = ["scrolling-regions"] }
 crossterm = "0.29.0"
 tempfile = "3.13"
 
+[target.'cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", all(target_os = "windows", target_env = "msvc"))))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+
+[target.'cfg(not(all(any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", all(target_os = "windows", target_env = "msvc")))))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = { version = "0.10.80", features = ["vendored"] }
+openssl-probe = "0.2"
+rustls-native-certs = "0.8.5"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -63,9 +83,6 @@ windows-sys = { version = "0.61.2", features = [
 [dev-dependencies]
 mockall = "0.13.0"
 insta = { version = "1.39", features = ["json"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-openssl = { version = "0.10.80", features = ["vendored"] }
 
 # Keep the supported OpenSSL 3.x bindings while consuming patched 3.5 LTS.
 # Upstream openssl-src 300.x is otherwise stuck at OpenSSL 3.6.3.
