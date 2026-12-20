@@ -275,3 +275,29 @@ fn make_request_bundled_root_store_merges_custom_roots_for_rustls_and_native() {
     assert_eq!(body, b"ok");
     server.join().unwrap();
 }
+
+#[test]
+fn make_request_bundled_root_store_loads_all_certs_from_pem_bundle() {
+    let (unused_cert, _unused_port, unused_server) = spawn_local_https_server();
+    let (server_cert, port, server) = spawn_local_https_server();
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_path = dir.path().join("bundle.pem");
+    let mut bundle = unused_cert.to_pem().unwrap();
+    bundle.extend_from_slice(&server_cert.to_pem().unwrap());
+    std::fs::write(&bundle_path, bundle).unwrap();
+
+    let options = HttpOptions {
+        tls_backend: Some(TlsBackend::Rustls),
+        tls_root_store: Some(TlsRootStore::Bundled),
+        pem_root_certificate_path: Some(bundle_path),
+        timeout: 10,
+        ..HttpOptions::default()
+    };
+    let url = Url::parse(&format!("https://localhost:{port}/")).unwrap();
+
+    let body = make_request(&options, url, Method::GET, None).unwrap();
+    assert_eq!(body, b"ok");
+    server.join().unwrap();
+    drop(unused_server);
+}

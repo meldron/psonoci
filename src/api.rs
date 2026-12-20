@@ -345,9 +345,16 @@ fn load_custom_root_certificate(
             }])
         }
         CertificateEncoding::Pem => {
-            let der = CertificateDer::from_pem_slice(&buf).context(CERTIFICATE_ERROR_DECODE)?;
-            let cert = Certificate::from_der(der.as_ref()).context(CERTIFICATE_ERROR_DECODE)?;
-            Ok(vec![LoadedCustomRoot { reqwest: cert, der }])
+            let mut roots = Vec::new();
+            for item in CertificateDer::pem_slice_iter(&buf) {
+                let der = item.context(CERTIFICATE_ERROR_DECODE)?;
+                let cert = Certificate::from_der(der.as_ref()).context(CERTIFICATE_ERROR_DECODE)?;
+                roots.push(LoadedCustomRoot { reqwest: cert, der });
+            }
+            if roots.is_empty() {
+                return Err(anyhow!(CERTIFICATE_ERROR_DECODE));
+            }
+            Ok(roots)
         }
     }
 }
@@ -505,8 +512,7 @@ pub(crate) fn configure_tls(
     #[cfg(target_os = "linux")]
     let root_store = match root_store {
         TlsRootStore::Auto | TlsRootStore::System => {
-            let explicit = std::env::var_os("SSL_CERT_FILE").is_some()
-                || std::env::var_os("SSL_CERT_DIR").is_some();
+            let explicit = validate_linux_cert_env(backend)?;
             if explicit || options.danger_disable_tls_verification {
                 TlsRootStore::System
             } else {
@@ -535,6 +541,25 @@ pub(crate) fn configure_tls(
             Ok(builder.tls_certs_only(bundled.iter().cloned().chain(roots)))
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn validate_linux_cert_env(backend: ResolvedTlsBackend) -> Result<bool> {
+    // Check each explicit source before auto-discovery or a cached decision can
+    // hide an error behind a second, working certificate source.
+    let file = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
+    let dirs = std::env::var_os("SSL_CERT_DIR");
+    if let Some(path) = &file {
+        validate_linux_cert_file(path, backend)
+            .with_context(|| format!("failed to load SSL_CERT_FILE '{}'", path.display()))?;
+    }
+    if let Some(paths) = &dirs {
+        for dir in std::env::split_paths(paths) {
+            validate_linux_cert_dir(&dir, backend)
+                .with_context(|| format!("failed to load SSL_CERT_DIR '{}'", dir.display()))?;
+        }
+    }
+    Ok(file.is_some() || dirs.is_some())
 }
 
 #[cfg(target_os = "linux")]
