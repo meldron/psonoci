@@ -129,9 +129,9 @@ jobs:
         if: matrix.build == 'linux'
         run: python3 -m unittest discover -s tests -p 'test_sbom*.py' -v
 
-      - name: Verify native OpenSSL version and HTTPS handshake
+      - name: Run Rust tests including CLI, config and local TLS
         if: matrix.build == 'linux'
-        run: cargo test --locked --test native_tls
+        run: cargo test --locked --timings -- --skip badssl_make_request__
 
       - name: Link recorder unit tests
         if: matrix.build == 'linux'
@@ -146,14 +146,6 @@ jobs:
       - name: Verify Cargo and native advisory matching
         if: matrix.build == 'linux'
         run: python3 scripts/test-sbom-scanner.py
-
-      # - name: cargo test
-      #   run: |
-      #     if [ "${{ matrix.use_cross }}" = "true" ]; then
-      #       cross test --release --target ${{ matrix.target }}
-      #     else
-      #       cargo test --release --target ${{ matrix.target }}
-      #     fi
 
       - name: cargo build with embedded dependency evidence
         shell: bash

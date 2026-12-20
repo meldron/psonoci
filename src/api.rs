@@ -2548,7 +2548,7 @@ mod tests {
 
     #[test]
     #[allow(non_snake_case)]
-    fn make_request__untrusted_root_with_supplied_ca__success() {
+    fn badssl_make_request__untrusted_root_with_supplied_ca__success() {
         let cert_path = get_bad_ssl_cert_path();
 
         let url = Url::parse(BAD_SSL_UNTRUSTED_ROOT_URL).expect("parsing url failed");
@@ -2563,7 +2563,7 @@ mod tests {
 
     #[test]
     #[allow(non_snake_case)]
-    fn make_request__untrusted_root__failure() {
+    fn badssl_make_request__untrusted_root__failure() {
         let url = Url::parse(BAD_SSL_UNTRUSTED_ROOT_URL).expect("parsing url failed");
         let options = debug_http_options();
 
@@ -2574,7 +2574,7 @@ mod tests {
 
     #[test]
     #[allow(non_snake_case)]
-    fn make_request__expired__failure() {
+    fn badssl_make_request__expired__failure() {
         let url = Url::parse(BAD_SSL_EXPIRED_URL).expect("parsing url failed");
         let options = debug_http_options();
 
@@ -2585,7 +2585,7 @@ mod tests {
 
     #[test]
     #[allow(non_snake_case)]
-    fn make_request__expired_with_danger_accept_invalid_certs__success() {
+    fn badssl_make_request__expired_with_danger_accept_invalid_certs__success() {
         let url = Url::parse(BAD_SSL_EXPIRED_URL).expect("parsing url failed");
         let mut options = debug_http_options();
 
