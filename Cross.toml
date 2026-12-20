@@ -1,6 +1,8 @@
 [build.env]
 passthrough = [
     "RUSTFLAGS",
+    "AWS_LC_SYS_USE_SYSTEM",
+    "AWS_LC_SYS_STATIC",
 ]
 
 [target.armv7-unknown-linux-musleabihf]

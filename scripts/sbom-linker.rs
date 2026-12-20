@@ -129,6 +129,19 @@ fn traced_paths(line: &str) -> Vec<PathBuf> {
     paths
 }
 
+// The build can run in a Cross container with a different environment from
+// the host. aws-lc-sys gives target-qualified variables precedence.
+fn aws_lc_vendored_static(target: &str, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let suffix = target.replace('-', "_").to_lowercase();
+    let effective = |name: &str| {
+        let key = format!("AWS_LC_SYS_{name}");
+        get(&format!("{key}_{suffix}")).or_else(|| get(&key))
+    };
+    effective("USE_SYSTEM").is_some_and(|v| v == "0")
+        && effective("STATIC").is_some_and(|v| v == "1")
+        && effective("SYSTEM_DIR").is_none()
+}
+
 fn capture() -> Result<i32, Box<dyn std::error::Error>> {
     let target = env!("PSONOCI_SBOM_TARGET");
     let linker = env!("PSONOCI_SBOM_LINKER");
@@ -303,7 +316,7 @@ fn capture() -> Result<i32, Box<dyn std::error::Error>> {
     fs::write(
         directory.join("capture.json"),
         format!(
-            "{{\"format\":1,\"target\":{},\"linker\":{},\"builderImage\":{},\"rustc\":{},\"arguments\":[{}],\"inputs\":[{}],\"compiler\":{},\"output\":{},\"buildPolicy\":{{\"opensslVendoredEnvironmentAllowed\":true}},\"cargoAuditableVersion\":{},\"opensslSource\":{}}}\n",
+            "{{\"format\":1,\"target\":{},\"linker\":{},\"builderImage\":{},\"rustc\":{},\"arguments\":[{}],\"inputs\":[{}],\"compiler\":{},\"output\":{},\"buildPolicy\":{{\"opensslVendoredEnvironmentAllowed\":true,\"awsLcVendoredStatic\":{}}},\"cargoAuditableVersion\":{},\"opensslSource\":{}}}\n",
             quote(target),
             quote(linker),
             quote(option_env!("PSONOCI_SBOM_IMAGE").unwrap_or("native")),
@@ -312,6 +325,7 @@ fn capture() -> Result<i32, Box<dyn std::error::Error>> {
             entries.join(","),
             compiler,
             quote(&output.to_string_lossy()),
+            aws_lc_vendored_static(target, |key| env::var_os(key)),
             quote(option_env!("PSONOCI_CARGO_AUDITABLE_VERSION").unwrap_or("unverified")),
             option_env!("PSONOCI_OPENSSL_SOURCE").unwrap_or("null")
         ),
@@ -332,6 +346,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aws_lc_checks_effective_build_settings() {
+        let target = "aarch64-unknown-linux-musl";
+        let mut vars = std::collections::HashMap::from([
+            ("AWS_LC_SYS_USE_SYSTEM", "0"),
+            ("AWS_LC_SYS_STATIC", "1"),
+        ]);
+        assert!(aws_lc_vendored_static(target, |k| vars
+            .get(k)
+            .map(Into::into)));
+        for (key, value) in [
+            ("AWS_LC_SYS_STATIC_aarch64_unknown_linux_musl", "0"),
+            ("AWS_LC_SYS_USE_SYSTEM_aarch64_unknown_linux_musl", "1"),
+            ("AWS_LC_SYS_SYSTEM_DIR", "/usr"),
+        ] {
+            vars.insert(key, value);
+            assert!(!aws_lc_vendored_static(target, |k| vars
+                .get(k)
+                .map(Into::into)));
+            vars.remove(key);
+        }
+    }
 
     #[test]
     fn native_objects_are_captured_and_only_explicit_compiler_outputs_are_classified() {

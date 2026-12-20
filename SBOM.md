@@ -41,7 +41,7 @@ The release pipeline builds and checks each SBOM as follows:
    the executable's ELF, Mach-O, or PE imports. It identifies bundled runtimes
    and direct external runtime dependencies; unresolved inputs stop the build.
 5. The adapter checks the archive and executable hashes, target and commit,
-   adds vendored OpenSSL and the runtime inventory, and applies the repository's
+   adds native OpenSSL and AWS-LC where linked, and applies the repository's
    required-field and coverage checks. Runtime evidence is embedded in the
    SBOM and covered by its detached signature.
 6. The pipeline signs the archive and SBOM. The official CycloneDX CLI checks
@@ -83,7 +83,9 @@ Each SBOM describes one target's release archive and includes:
 - vendored OpenSSL as a native component, with the upstream version derived
   from the locked `openssl-src` package, the active `openssl-sys` vendored feature,
   and build-time guards rejecting environment overrides that disable vendoring
-  or static linkage; and
+  or static linkage;
+- AWS-LC on targets that link it, with its native version, registry package
+  checksum, source commit, license and dependency edge from `aws-lc-sys`; and
 - the BSI CycloneDX properties for executable, archive, structured-file,
   filename, and effective-license classification.
 
@@ -231,6 +233,37 @@ upstream build adapter. The native SBOM identity includes the captured source
 provenance and exact upstream Git commit. See
 `vendor/openssl-src/README.psonoci.md` for maintenance instructions.
 
+### AWS-LC provenance
+
+The adapter follows the target's runtime graph and the captured linker inputs.
+The x86_64 and AArch64 Linux and macOS builds and Windows MSVC use AWS-LC.
+The ARMv7 and Windows GNU builds use ring. A lockfile entry alone never adds
+AWS-LC to the inventory.
+
+The release helper sets `AWS_LC_SYS_USE_SYSTEM=0` and `AWS_LC_SYS_STATIC=1`.
+Cross forwards both variables. The link recorder checks the effective values,
+including target-specific overrides, and requires `AWS_LC_SYS_SYSTEM_DIR` to
+be absent for AWS-LC builds. The collector records the SHA-512 of the linked
+`aws-lc-sys` Rust archive and reads the native version string from that input.
+
+At generation time the adapter checks the cached crates.io archive against
+`Cargo.lock` and compares its manifest, version header and native license file
+with their unpacked copies. It reads `AWSLC_VERSION_NUMBER_STRING` from
+`aws-lc/include/openssl/base.h`, the source commit from
+`package.metadata.aws-lc-sys.commit-hash` and the SPDX expression declared by
+the distributing crate. The source and linked versions must agree. For example,
+`aws-lc-sys 0.48.0` supplies `pkg:generic/aws-lc@5.16.0`. The native component
+includes the registry, header and license SHA-256 digests in
+`psonoci:runtime:source`. The release verifier checks the component and its
+dependency edge against the embedded evidence offline.
+
+When upgrading, retain the locked registry archive in Cargo's cache and
+rebuild the executable and sidecar together. Review changes to the upstream
+license, header and build options. The native AWS-LC component uses a generic
+PURL. This adapter does not assign it a CPE.
+
+### Tools
+
 `sbom/tool-versions.env` pins the SBOM tool versions. Generation requires:
 
 - the repository's pinned Rust toolchain and Cargo;
@@ -303,7 +336,8 @@ Cargo's `--timings` report records individual build units, including the
 `openssl-sys` build-script execution that compiles vendored OpenSSL. GitHub retains
 these HTML reports in its diagnostic artifacts. The Linux x86_64 release job also
 runs the final static executable against a disposable local HTTPS API, checking
-native TLS 1.2/1.3, Rustls, and rejection of untrusted certificates/wrong hostnames.
+TLS 1.2 and 1.3 with both backends, certificate and hostname verification,
+backend selection, trust stores and invalid Linux CA paths.
 GitLab transports this file with build artifacts. The public release asset set
 stays at four files per target, because the evidence is embedded in the SBOM.
 The temporary host recorder lives in the ignored `.sbom-tools/` directory so

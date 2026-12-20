@@ -115,6 +115,9 @@ def main():
         prefix = args.target.replace('-', '_').upper()
         if key in ('OPENSSL_NO_VENDOR', prefix + '_OPENSSL_NO_VENDOR') and value != '0':
             parser.error(f'{key} disables the required vendored OpenSSL build')
+    # aws-lc-sys can discover a system installation even without an explicit
+    # path. Only attribute its vendored sources when building them statically.
+    environment.update(AWS_LC_SYS_USE_SYSTEM='0', AWS_LC_SYS_STATIC='1')
     image = 'native'
     target_key = args.target.upper().replace('-', '_')
     if args.cross:

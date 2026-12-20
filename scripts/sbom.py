@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tomllib
 import uuid
 import zipfile
 from pathlib import Path
@@ -30,7 +32,7 @@ import runtime_evidence as runtime_info  # noqa: E402
 
 
 TOOL_NAME = "psonoci-sbom-adapter"
-TOOL_VERSION = "3.3.0"
+TOOL_VERSION = "3.4.0"
 CDX_SCHEMA = "https://cyclonedx.org/schema/bom-1.6.schema.json"
 BSI_TAXONOMY_VERSION = "0.1.2"
 BSI_TR_VERSION = "2.1.0"
@@ -324,8 +326,52 @@ def package_component(syft_component: dict[str, Any], package: dict[str, Any], o
     return component
 
 
+def aws_lc_source(package: dict, checksum: str) -> dict:
+    """Read the upstream identity from the locked registry archive, never execute build scripts."""
+    root = Path(package['manifest_path']).parent
+    crate = f"aws-lc-sys-{package['version']}"
+    if (package['source'] != 'registry+https://github.com/rust-lang/crates.io-index'
+            or root.name != crate or root.parents[1].name != 'src'):
+        raise SbomError('AWS-LC requires the crates.io aws-lc-sys source')
+    archive = root.parents[2] / 'cache' / root.parent.name / (crate + '.crate')
+    if not archive.is_file():
+        raise SbomError(f'missing {archive}; fetch the locked aws-lc-sys registry package')
+    data = archive.read_bytes()
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise SbomError('aws-lc-sys registry archive differs from Cargo.lock')
+
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+        def read_file(name: str) -> bytes:
+            member = tar.getmember(f'{crate}/{name}')
+            if not member.isfile():
+                raise SbomError(f'expected a regular file in aws-lc-sys: {name}')
+            with tar.extractfile(member) as stream:
+                content = stream.read()
+            if (root / name).read_bytes() != content:
+                raise SbomError(f'unpacked aws-lc-sys differs from the verified archive: {name}')
+            return content
+
+        manifest = tomllib.loads(read_file('Cargo.toml').decode())['package']
+        header = read_file('aws-lc/include/openssl/base.h')
+        license_text = read_file('aws-lc/LICENSE')
+    if (manifest['name'], manifest['version']) != ('aws-lc-sys', package['version']):
+        raise SbomError('unexpected aws-lc-sys package identity')
+    versions = re.findall(rb'^#define[ \t]+AWSLC_VERSION_NUMBER_STRING[ \t]+"(\d+\.\d+\.\d+)"[ \t]*$', header, re.M)
+    commit = manifest['metadata']['aws-lc-sys']['commit-hash']
+    if len(versions) != 1 or not COMMIT_RE.fullmatch(commit):
+        raise SbomError('aws-lc-sys must identify one AWS-LC version and upstream commit')
+    return {
+        'version': versions[0].decode(), 'commit': commit,
+        'package': manifest['name'], 'packageVersion': manifest['version'],
+        'registryPackageSha256': checksum, 'headerSha256': hashlib.sha256(header).hexdigest(),
+        'licenseSha256': hashlib.sha256(license_text).hexdigest(),
+        'license': normalize_license(manifest['license']),
+    }
+
+
 def native_components(
-    metadata: dict[str, Any], runtime: set[PackageKey], overrides: dict[str, Any]
+    metadata: dict[str, Any], runtime: set[PackageKey], overrides: dict[str, Any],
+    *, aws_lc: dict | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[PackageKey, str]]]:
     packages = {item["id"]: item for item in metadata["packages"]}
     nodes = {item["id"]: item for item in metadata["resolve"]["nodes"]}
@@ -342,17 +388,23 @@ def native_components(
             continue
         if native['name'] == 'OpenSSL' and 'vendored' not in nodes[runtime_ids[trigger]].get('features', []):
             raise SbomError('OpenSSL source attribution requires the active openssl-sys vendored feature')
-        source = next(
-            (packages[dep["pkg"]] for dep in nodes[runtime_ids[trigger]].get("deps", [])
-             if packages[dep["pkg"]]["name"] == native["source_package"]),
-            None,
-        )
-        if not source:
-            raise SbomError(f"cannot resolve source for native component {native['name']}")
-        if native.get("version_from_cargo_build_metadata") and "+" not in source["version"]:
-            raise SbomError(f"cannot derive {native['name']} version from {source['version']}")
-        version = source["version"].split("+", 1)[-1]
-        license_id = normalize_license(native.get("license"))
+        if native['name'] == 'AWS-LC':
+            if not aws_lc or trigger != (aws_lc['package'], aws_lc['packageVersion']):
+                raise SbomError('missing or inconsistent AWS-LC source evidence')
+            version = aws_lc['version']
+            license_id = aws_lc['license']
+        else:
+            source = next(
+                (packages[dep["pkg"]] for dep in nodes[runtime_ids[trigger]].get("deps", [])
+                 if packages[dep["pkg"]]["name"] == native["source_package"]),
+                None,
+            )
+            if not source:
+                raise SbomError(f"cannot resolve source for native component {native['name']}")
+            if native.get("version_from_cargo_build_metadata") and "+" not in source["version"]:
+                raise SbomError(f"cannot derive {native['name']} version from {source['version']}")
+            version = source["version"].split("+", 1)[-1]
+            license_id = normalize_license(native.get("license"))
         ref = purl(native.get("purl_type", "generic"), native["name"].lower(), version)
         components.append(
             {
@@ -366,6 +418,13 @@ def native_components(
                 ),
             }
         )
+        if native['name'] == 'AWS-LC':
+            components[-1]['externalReferences'].append({
+                'type': 'vcs', 'url': native['repository'] + '/tree/' + aws_lc['commit'],
+            })
+            components[-1]['properties'].append({
+                'name': 'psonoci:runtime:source', 'value': json.dumps(aws_lc, sort_keys=True),
+            })
         if cpe := runtime_info.native_cpe(native['name'], version):
             components[-1]['cpe'] = cpe
         edges.append((trigger, ref))
@@ -429,8 +488,10 @@ def _generate(args: argparse.Namespace) -> dict[str, Any]:
     metadata = cargo_metadata(args.manifest_path, args.target)
     expected_graph = runtime_graph(args.manifest_path, args.target)
     runtime = set(expected_graph)
-    if evidence.get('cargoNativeInputs'):
-        import tomllib
+    aws_packages = [key for key in runtime if key[0] == 'aws-lc-sys']
+    if len(aws_packages) > 1 or bool(aws_packages) != ('awsLc' in evidence):
+        raise SbomError('aws-lc-sys runtime dependency and AWS-LC link evidence disagree')
+    if evidence.get('cargoNativeInputs') or aws_packages:
         lock = tomllib.loads((args.manifest_path.parent / 'Cargo.lock').read_text())
         checksums = {(item['name'], item['version']): item.get('checksum') for item in lock['package']}
     for item in evidence.get('cargoNativeInputs', []):
@@ -486,7 +547,15 @@ def _generate(args: argparse.Namespace) -> dict[str, Any]:
         package_component(scanned[key], packages[key], package_overrides.get(key[0], {}))
         for key in sorted(runtime - {root_key})
     ]
-    extra_components, native_edges = native_components(metadata, runtime, overrides)
+    if aws_packages:
+        key = aws_packages[0]
+        source = aws_lc_source(packages[key], checksums.get(key))
+        if source['version'] != evidence['awsLc']['version']:
+            raise SbomError('linked AWS-LC version differs from the locked source header')
+        evidence['awsLcSource'] = source
+    extra_components, native_edges = native_components(
+        metadata, runtime, overrides, aws_lc=evidence.get('awsLcSource')
+    )
     if any(c['name'] == 'OpenSSL' for c in extra_components) and evidence.get('buildPolicy', {}).get('opensslVendoredEnvironmentAllowed') is not True:
         raise SbomError('OpenSSL vendored attribution requires the captured build environment policy')
     for component in extra_components:
@@ -657,6 +726,34 @@ def component_sha512(component: dict[str, Any], label: str) -> str:
     return values[0]
 
 
+def validate_aws_lc(evidence: dict, components: list[dict], graph: dict) -> None:
+    """Recheck the signed inventory without requiring Cargo or a registry cache."""
+    bindings = [c for c in components if c.get('name') == 'aws-lc-sys']
+    native = [c for c in components if c.get('name') == 'AWS-LC']
+    if not bindings and not native and 'awsLc' not in evidence and 'awsLcSource' not in evidence:
+        return
+    if len(bindings) != 1 or len(native) != 1 or not evidence.get('awsLc') or not evidence.get('awsLcSource'):
+        raise SbomError('AWS-LC requires one native component, one aws-lc-sys package and link/source evidence')
+    source = evidence['awsLcSource']
+    binding, component = bindings[0], native[0]
+    version = evidence['awsLc']['version']
+    ref = purl('generic', 'aws-lc', version)
+    if (source['version'] != version or component['version'] != version
+            or component.get('purl') != ref or component['bom-ref'] != ref
+            or (source['package'], source['packageVersion']) != ('aws-lc-sys', binding['version'])
+            or not COMMIT_RE.fullmatch(source['commit'])
+            or not all(re.fullmatch(r'[0-9a-f]{64}', source[key])
+                       for key in ('registryPackageSha256', 'headerSha256', 'licenseSha256'))
+            or property_values(component, 'psonoci:runtime:source') != [json.dumps(source, sort_keys=True)]
+            or component.get('licenses') != [{'expression': source['license']}]
+            or property_values(component, 'bsi:component:effectiveLicence') != [source['license']]
+            or {'type': 'vcs', 'url': 'https://github.com/aws/aws-lc/tree/' + source['commit']}
+               not in component.get('externalReferences', [])):
+        raise SbomError('AWS-LC component differs from its link or source evidence')
+    if ref not in graph.get(binding['bom-ref'], []):
+        raise SbomError('AWS-LC dependency edge from aws-lc-sys is missing')
+
+
 def validate_document(bom: dict[str, Any]) -> None:
     errors: list[str] = []
     if bom.get("bomFormat") != "CycloneDX" or bom.get("specVersion") != "1.6":
@@ -759,6 +856,7 @@ def validate_document(bom: dict[str, Any]) -> None:
                 if set(runtime_by_ref) != {c["purl"] for c in evidence["components"]}:
                     raise runtime_info.EvidenceError("runtime components do not match the evidence inventory")
                 graph = {d["ref"]: d.get("dependsOn", []) for d in bom.get("dependencies", [])}
+                validate_aws_lc(evidence, components, graph)
                 for item in evidence["components"]:
                     recorded = runtime_by_ref[item["purl"]]
                     if (recorded.get("name"), recorded.get("version"), recorded.get("purl")) != (item["name"], item["version"], item["purl"]):

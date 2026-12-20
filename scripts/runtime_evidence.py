@@ -443,6 +443,19 @@ def import_library_names(data: bytes) -> set[str]:
     return names
 
 
+AWS_LC_ARCHIVE = re.compile(r'libaws_lc_sys-[0-9a-f]+\.rlib')
+
+
+def aws_lc_version(data: bytes) -> str:
+    """Read the native AWSLC_VERSION_STRING from the captured aws-lc-sys rlib."""
+    # The Rust bindings also contain an OpenSSL compatibility string ending
+    # in ')'. It cannot establish that the native code is in the archive.
+    versions = set(re.findall(rb'AWS-LC ((?:FIPS )?\d+\.\d+\.\d+)\x00', data))
+    if not data.startswith(b'!<arch>\n') or len(versions) != 1 or next(iter(versions)).startswith(b'FIPS '):
+        raise EvidenceError('linked aws-lc-sys archive must identify one non-FIPS AWS-LC version')
+    return versions.pop().decode('ascii')
+
+
 def musl_version(data: bytes) -> str:
     member = ar_member(data, 'version.lo')
     # Read the actual allocated bytes of __libc_version, not arbitrary debug strings.
@@ -488,6 +501,15 @@ def validate_evidence(document: dict, binary_hash: str, target: str, required_im
         raise EvidenceError('runtime evidence requires SHA-512 identities for link inputs')
     inventory = {i['sha512'] for i in inputs}
     covered = set(document.get('cargoInputHashes', []))
+    aws_archives = [item['sha512'] for item in inputs
+                    if AWS_LC_ARCHIVE.fullmatch(Path(item.get('path', '')).name)]
+    if aws_archives or 'awsLc' in document:
+        if document.get('buildPolicy', {}).get('awsLcVendoredStatic') is not True:
+            raise EvidenceError('AWS-LC requires the captured static vendored build policy')
+        aws_lc = document.get('awsLc', {})
+        if (aws_archives != [aws_lc.get('rlibSha512')] or aws_lc.get('rlibSha512') not in covered
+                or not re.fullmatch(r'\d+\.\d+\.\d+', aws_lc.get('version', ''))):
+            raise EvidenceError('AWS-LC version evidence must match one linked aws-lc-sys archive')
     for item in document.get('rootObjectInputs', []):
         if item.get('role') not in ('root-rust-object', 'rustc-symbol-object', 'auditable-metadata-object') or not item.get('method'):
             raise EvidenceError('root object ownership evidence is missing')
@@ -601,6 +623,7 @@ def collect(binary: Path, target: str, directory: Path, provider_path: Path) -> 
     inputs = []
     cargo_hashes = []
     cargo_native = []
+    aws_lc = None
     root_objects = []
     unknown = []
     gcc = capture.get('compiler') or {}
@@ -672,6 +695,10 @@ def collect(binary: Path, target: str, directory: Path, provider_path: Path) -> 
             register(component, proof)
         elif name.endswith('.rlib') and '/release/deps/' in path:
             cargo_hashes.append(sha)
+            if AWS_LC_ARCHIVE.fullmatch(name):
+                if aws_lc is not None:
+                    raise EvidenceError('multiple aws-lc-sys link inputs')
+                aws_lc = {'version': aws_lc_version(file.read_bytes()), 'rlibSha512': sha}
         elif name.endswith('.a') and (native_input := cargo_native_input(Path(entry['path']), file)):
             cargo_native.append(native_input)
         elif len(mingw) == 1 and str(Path(path).parent) == mingw[0][0] and name in ('crt2.o', 'dllcrt2.o', 'libmingw32.a', 'libmingwex.a', 'libpthread.a', 'libwinpthread.a', 'libdbghelp.a'):
@@ -792,6 +819,8 @@ try { $s=New-Object System.Text.StringBuilder 32768; if ([NativeRuntime]::GetMod
                 'imports': imported, 'inputs': inputs, 'cargoInputHashes': cargo_hashes, 'cargoNativeInputs': cargo_native,
                 'rootObjectInputs': root_objects,
                 'components': sorted(components.values(), key=lambda item: item['purl'])}
+    if aws_lc:
+        document['awsLc'] = aws_lc
     if 'buildPolicy' in capture:
         document['buildPolicy'] = capture['buildPolicy']
     if 'cargoAuditableVersion' in capture:

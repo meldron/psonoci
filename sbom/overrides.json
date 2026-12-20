@@ -16,6 +16,13 @@
       "repository": "https://github.com/openssl/openssl",
       "purl_type": "generic",
       "description": "OpenSSL native libraries compiled from vendored source and statically linked through openssl-sys"
+    },
+    {
+      "trigger_package": "aws-lc-sys",
+      "name": "AWS-LC",
+      "repository": "https://github.com/aws/aws-lc",
+      "purl_type": "generic",
+      "description": "AWS Libcrypto built from the vendored sources in aws-lc-sys and statically linked into the Rustls provider"
     }
   ]
 }
