@@ -3,26 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import linux_build
 import runtime_evidence as runtime_info
 
 ROOT = Path(__file__).resolve().parents[1]
-CROSS_LINKERS = {
-    'x86_64-unknown-linux-musl': 'x86_64-linux-musl-gcc',
-    'aarch64-unknown-linux-musl': 'aarch64-linux-musl-gcc',
-    'armv7-unknown-linux-musleabihf': 'arm-linux-musleabihf-gcc',
-    'armv7-unknown-linux-gnueabihf': 'arm-linux-gnueabihf-gcc',
-}
 
 
 def run(command, **kwargs):
@@ -41,31 +32,10 @@ def installed_auditable_version(environment, executable=None):
     return versions[0]
 
 
-def prepare_remote_cross_image(target, base_image, environment):
-    # Cross 0.2.5's remote backend does not run custom_image_build. Execute the
-    # same reviewed pre-build commands explicitly, before handing it an image.
-    config = tomllib.loads((ROOT / 'Cross.toml').read_text())
-    commands = config['target'][target].get('pre-build')
-    if not isinstance(commands, list) or not commands or not all(isinstance(c, str) for c in commands):
-        raise RuntimeError('remote evidence builds require the target pre-build command list')
-    script = '\n'.join(commands)
-    key = hashlib.sha256((base_image + '\n' + target + '\n' + script).encode()).hexdigest()
-    image = 'psonoci-sbom-remote:' + key
-    directory = ROOT / '.sbom-tools' / target
-    directory.mkdir(parents=True, exist_ok=True)
-    dockerfile = directory / 'Dockerfile.remote'
-    dockerfile.write_text(f'FROM {base_image}\nARG CROSS_CMD\nRUN eval "$CROSS_CMD"\n')
-    run(['docker', 'build', '--file', str(dockerfile), '--tag', image,
-         '--build-arg', 'CROSS_CMD=' + script, str(ROOT)], env=environment)
-    return image
-
-
 def enrich_rust_runtime(target, evidence, environment, *, target_installed=False):
     if target not in runtime_info.RUST_RUNTIME_TARGETS:
         return
-    # Cross captures inputs inside its toolchain. Verify them against the same
-    # target distribution installed on the host before assigning Cargo versions.
-    # Native and Cross builds both use the repository's pinned Rust toolchain.
+    # Verify the linked archives against the pinned distribution on the host.
     if not target_installed:
         run(['rustup', 'target', 'add', target], env=environment)
     sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], cwd=ROOT,
@@ -107,16 +77,19 @@ def msvc_environment(environment):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', required=True)
-    parser.add_argument('--cross', action='store_true')
-    parser.add_argument('--image', help='Cross base image (resolved to a digest before building)')
-    parser.add_argument('--linker', help='Explicit real linker driver; no shell command')
+    parser.add_argument('--cross', action='store_true', help='Use the pinned Linux image in Cross.toml')
+    parser.add_argument('--image', help=argparse.SUPPRESS)
+    parser.add_argument('--linker', help='Explicit real linker driver for native builds')
     args = parser.parse_args()
     environment = dict(os.environ)
     if args.cross and 'windows' in args.target:
         parser.error('Windows runtime evidence requires a native Windows build runner')
-    upstream = args.cross and args.image and args.image.startswith('ghcr.io/cross-rs/')
+    # Accept only the previous CI argument during the provider rollout.
+    # Image selection always comes from Cross.toml.
+    if args.image and args.image != f'meldron/psonoci_builder:{args.target}':
+        parser.error('Linux builder images are pinned in Cross.toml')
     auditable = None
-    if upstream:
+    if args.cross:
         if args.linker:
             parser.error('the upstream image supplies the verified target linker')
         plugin = shutil.which('cargo-auditable')
@@ -125,56 +98,25 @@ def main():
         auditable = Path(plugin).absolute()
     auditable_version = installed_auditable_version(environment, auditable)
     openssl_source = runtime_info.vendored_openssl_source(verify_checkout=True) if 'linux' in args.target else None
+    target_key = args.target.upper().replace('-', '_')
     for key, value in environment.items():
-        prefix = args.target.replace('-', '_').upper()
-        if key in ('OPENSSL_NO_VENDOR', prefix + '_OPENSSL_NO_VENDOR') and value != '0':
+        if key in ('OPENSSL_NO_VENDOR', target_key + '_OPENSSL_NO_VENDOR') and value != '0':
             parser.error(f'{key} disables the required vendored OpenSSL build')
-        if key in ('OPENSSL_STATIC', prefix + '_OPENSSL_STATIC') and value == '0':
+        if key in ('OPENSSL_STATIC', target_key + '_OPENSSL_STATIC') and value == '0':
             parser.error(f'{key} disables the required static OpenSSL build')
     # aws-lc-sys can discover a system installation even without an explicit
     # path. Only attribute its vendored sources when building them statically.
     environment.update(AWS_LC_SYS_USE_SYSTEM='0', AWS_LC_SYS_STATIC='1')
     image = 'native'
-    target_key = args.target.upper().replace('-', '_')
-    if upstream:
-        image = args.image
-        linker = linux_build.prepare(args.target, image)
-    elif args.cross:
-        cross_version = subprocess.check_output(['cross', '--version'], env=environment, text=True).splitlines()[0]
-        expected_cross = runtime_info.pinned_tools()['CROSS_VERSION']
-        if cross_version != f'cross {expected_cross}':
-            parser.error(f'Cross {expected_cross} is required; found {cross_version}')
-        supplied_image = bool(args.image)
-        if not args.image:
-            # The Windows GNU target uses a local Dockerfile in Cross.toml.
-            # Build it explicitly to give the recorder an immutable image ID.
-            dockerfile = ROOT / f'build_files/Dockerfile-{args.target}'
-            if not dockerfile.is_file():
-                parser.error('--image is required for this Cross target')
-            tag = f'psonoci-sbom-builder:{args.target}'
-            run(['docker', 'build', '--file', str(dockerfile), '--tag', tag, str(ROOT / 'build_files')])
-            args.image = tag
-        if supplied_image:
-            run(['docker', 'pull', args.image])
-        inspected = json.loads(subprocess.check_output(['docker', 'image', 'inspect', args.image], text=True))[0]
-        image = next(iter(inspected.get('RepoDigests', [])), inspected['Id'])
-        if environment.get('CROSS_REMOTE', '').lower() not in ('', '0', 'false'):
-            args.image = prepare_remote_cross_image(args.target, image, environment)
-            inspected = json.loads(subprocess.check_output(['docker', 'image', 'inspect', args.image], text=True))[0]
-            image = inspected['Id']
-        cross_image = image
-        if not inspected.get('RepoDigests'):
-            # BuildKit resolves FROM by repository/tag, not a bare daemon image
-            # ID. Use a content-addressed local tag and retain the actual ID.
-            cross_image = 'psonoci-sbom-builder:sha256-' + inspected['Id'].removeprefix('sha256:')
-            run(['docker', 'tag', args.image, cross_image])
-        environment[f'CROSS_TARGET_{target_key}_IMAGE'] = cross_image
-        # Newer Cross versions normally copy only Cargo-declared artifacts
-        # back from a remote daemon; the recorder's sidecars are also needed.
-        environment['CROSS_REMOTE_COPY_FULL_TARGET_DIR'] = 'true'
-        linker = args.linker or CROSS_LINKERS.get(args.target)
-        if not linker:
-            parser.error('this Cross target needs an explicit --linker')
+    if args.cross:
+        image, linker = linux_build.prepare(args.target)
+        if args.image and args.target == 'armv7-unknown-linux-gnueabihf':
+            # Pre-migration CI installs a plugin linked against newer host glibc.
+            root = ROOT / '.sbom-tools' / 'compat'
+            run(['cargo', 'install', '--locked', '--target', linux_build.STATIC_HOST, '--root',
+                 str(root), 'cargo-auditable', '--version', auditable_version])
+            auditable = root / 'bin/cargo-auditable'
+            auditable_version = installed_auditable_version(environment, auditable)
     elif 'msvc' in args.target:
         linker = args.linker or msvc_environment(environment)
     elif 'windows-gnu' in args.target:
@@ -190,8 +132,8 @@ def main():
         if not linker:
             parser.error('linker driver not found')
 
-    # Cross remote mode excludes Cargo cache directories when copying sources.
-    # Keep the host recorder outside target/ so it reaches the build container.
+    # Use the recorder only for the application link, leaving build scripts
+    # and procedural macros on the normal host linker.
     tools = ROOT / '.sbom-tools' / args.target
     tools.mkdir(parents=True, exist_ok=True)
     wrapper = tools / ('sbom-linker.exe' if os.name == 'nt' else 'sbom-linker')
@@ -200,12 +142,7 @@ def main():
                                  'PSONOCI_OPENSSL_SOURCE': json.dumps(openssl_source, sort_keys=True)}
     command = ['rustc', '--edition=2024', str(ROOT / 'scripts/sbom-linker.rs'), '-o', str(wrapper)]
     if args.cross:
-        if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'AMD64'):
-            parser.error('Cross evidence capture currently requires a Linux x86_64 build host')
-        # The recorder must also run in old Cross images with older glibc.
-        if not upstream:
-            run(['rustup', 'target', 'add', 'x86_64-unknown-linux-musl'])
-        command += ['--target', 'x86_64-unknown-linux-musl']
+        command += ['--target', linux_build.STATIC_HOST]
     run(command, env=compile_env)
     release = ROOT / 'target' / args.target / 'release'
     capture = release / 'runtime-capture'
@@ -214,23 +151,21 @@ def main():
         shutil.rmtree(capture)
     evidence.unlink(missing_ok=True)
     binary = release / ('psonoci.exe' if 'windows' in args.target else 'psonoci')
-    if upstream:
+    if args.cross:
         binary.unlink(missing_ok=True)
         linux_build.build(args.target, image, wrapper, auditable, environment)
     else:
-        builder = ['cross'] if args.cross else ['cargo', 'auditable']
         # Always relink: Cargo freshness does not know that capture files were removed.
         run(['cargo', 'clean', '--package', 'psonoci', '--target', args.target, '--release', '--target-dir', str(ROOT / 'target')], env=environment)
-        linker_path = wrapper.relative_to(ROOT).as_posix() if args.cross else str(wrapper)
-        run([*builder, 'rustc', '--locked', '--release', '--timings', '--bin', 'psonoci', '--target', args.target, '--target-dir', str(ROOT / 'target'),
-             '--', '-C', f'linker={linker_path}'], env=environment)
+        run(['cargo', 'auditable', 'rustc', '--locked', '--release', '--timings', '--bin', 'psonoci', '--target', args.target, '--target-dir', str(ROOT / 'target'),
+             '--', '-C', f'linker={wrapper}'], env=environment)
     # Only expose the release sidecar once collection and enrichment succeed.
     pending = capture / evidence.name
     run([os.fspath(Path(os.sys.executable)), str(ROOT / 'scripts/runtime_evidence.py'),
          '--target', args.target, '--binary', str(binary), '--capture', str(capture), '--output', str(pending)])
-    if upstream:
+    if args.cross:
         linux_build.verify_evidence(json.loads(pending.read_text()), args.target, image, auditable_version)
-    enrich_rust_runtime(args.target, pending, environment, target_installed=upstream)
+    enrich_rust_runtime(args.target, pending, environment, target_installed=args.cross)
     pending.replace(evidence)
     print(f'Runtime evidence: {evidence}')
 

@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tomllib
@@ -18,6 +19,19 @@ from runtime_evidence import RUST_RUNTIME_TARGETS
 ROOT = Path(__file__).resolve().parents[1]
 LINUX_TARGETS = sorted(t for t in RUST_RUNTIME_TARGETS if '-linux-' in t)
 PLATFORM = 'linux/amd64'
+
+
+def pinned_image(target: str) -> str:
+    config = tomllib.loads((ROOT / 'Cross.toml').read_text())
+    settings = config.get('target', {}).get(target, {})
+    image = settings.get('image')
+    if (target not in LINUX_TARGETS or not isinstance(image, str)
+            or not re.fullmatch(rf'ghcr\.io/cross-rs/{re.escape(target)}@sha256:[0-9a-f]{{64}}', image)):
+        raise RuntimeError(f'{target} requires a digest-pinned upstream Cross image')
+    for section in (config.get('build', {}), settings):
+        if 'pre-build' in section or 'dockerfile' in section:
+            raise RuntimeError('Linux targets must use the unmodified upstream image')
+    return image
 
 
 def probe_source() -> bytes:
@@ -79,10 +93,10 @@ def check_toolchain(target: str, image: str) -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', required=True, choices=LINUX_TARGETS)
-    parser.add_argument('--image', required=True, help='Candidate image tag or digest')
+    parser.add_argument('--image', help='Test a candidate instead of the release pin in Cross.toml')
     args = parser.parse_args()
     try:
-        check_toolchain(args.target, args.image)
+        check_toolchain(args.target, args.image or pinned_image(args.target))
     except subprocess.CalledProcessError as error:
         parser.exit(1, f'{args.target}: toolchain check failed (exit {error.returncode})\n')
     except (OSError, ValueError, RuntimeError, KeyError, tarfile.TarError) as error:

@@ -5,100 +5,19 @@ passthrough = [
     "AWS_LC_SYS_STATIC",
 ]
 
-[target.armv7-unknown-linux-musleabihf]
-image = "meldron/psonoci_builder:armv7-unknown-linux-musleabihf"
-pre-build = [
-    '''set -eu
-    # Keep this pin synchronized with sbom/tool-versions.env; tests enforce it.
-    auditable_version="0.7.5"
-    marker="$CARGO_HOME/.psonoci-auditable-wrapper-$auditable_version"
-    if [ ! -e "$marker" ]; then
-        rustup toolchain install 1.99.1 --profile minimal
-        rustup default 1.99.1
-        rustup target add armv7-unknown-linux-musleabihf --toolchain 1.99.1
-        real_cargo="$(rustup which cargo)"
-        real_rustc="$(rustup which rustc)"
-        RUSTC="$real_rustc" "$real_cargo" install --locked cargo-auditable --version "$auditable_version"
-        cargo_proxy="$(command -v cargo)"
-        rm -f "$cargo_proxy"
-        printf '#!/bin/sh\nexport RUSTC="%s"\nexec "%s" auditable "$@"\n' "$real_rustc" "$real_cargo" >"$cargo_proxy"
-        chmod +x "$cargo_proxy"
-        touch "$marker"
-    fi''',
-    '''chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"''',
-]
-
-[target.armv7-unknown-linux-gnueabihf]
-image = "meldron/psonoci_builder:armv7-unknown-linux-gnueabihf"
-pre-build = [
-    '''set -eu
-    # Keep this pin synchronized with sbom/tool-versions.env; tests enforce it.
-    auditable_version="0.7.5"
-    marker="$CARGO_HOME/.psonoci-auditable-wrapper-$auditable_version"
-    if [ ! -e "$marker" ]; then
-        rustup toolchain install 1.99.1 --profile minimal
-        rustup default 1.99.1
-        rustup target add armv7-unknown-linux-gnueabihf --toolchain 1.99.1
-        real_cargo="$(rustup which cargo)"
-        real_rustc="$(rustup which rustc)"
-        RUSTC="$real_rustc" "$real_cargo" install --locked cargo-auditable --version "$auditable_version"
-        cargo_proxy="$(command -v cargo)"
-        rm -f "$cargo_proxy"
-        printf '#!/bin/sh\nexport RUSTC="%s"\nexec "%s" auditable "$@"\n' "$real_rustc" "$real_cargo" >"$cargo_proxy"
-        chmod +x "$cargo_proxy"
-        touch "$marker"
-    fi''',
-    '''chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"''',
-]
+# Shared by local cross builds and both Linux release pipelines.
+# Keep ARMv7 GNU on the upstream glibc 2.23 sysroot. See SBOM.md for updates.
+[target.x86_64-unknown-linux-musl]
+image = "ghcr.io/cross-rs/x86_64-unknown-linux-musl@sha256:3e281e02fc0f00f8e82f1d3451092299382acf482a4b242e677d96a781aefddb"
 
 [target.aarch64-unknown-linux-musl]
-image = "meldron/psonoci_builder:aarch64-unknown-linux-musl"
-pre-build = [
-    '''set -eu
-    # Keep this pin synchronized with sbom/tool-versions.env; tests enforce it.
-    auditable_version="0.7.5"
-    marker="$CARGO_HOME/.psonoci-auditable-wrapper-$auditable_version"
-    if [ ! -e "$marker" ]; then
-        rustup toolchain install 1.99.1 --profile minimal
-        rustup default 1.99.1
-        rustup target add aarch64-unknown-linux-musl --toolchain 1.99.1
-        real_cargo="$(rustup which cargo)"
-        real_rustc="$(rustup which rustc)"
-        RUSTC="$real_rustc" "$real_cargo" install --locked cargo-auditable --version "$auditable_version"
-        cargo_proxy="$(command -v cargo)"
-        rm -f "$cargo_proxy"
-        printf '#!/bin/sh\nexport RUSTC="%s"\nexec "%s" auditable "$@"\n' "$real_rustc" "$real_cargo" >"$cargo_proxy"
-        chmod +x "$cargo_proxy"
-        touch "$marker"
-    fi''',
-    '''chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"''',
-]
+image = "ghcr.io/cross-rs/aarch64-unknown-linux-musl@sha256:fc381e513e8dfdf737bb51499c2c9ffcd02e327ceb37347e4bc36dc080e5a9db"
 
-# [target.aarch64-unknown-linux-gnu]
-# image = "meldron/psonoci_builder:aarch64-unknown-linux-gnu"
+[target.armv7-unknown-linux-musleabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:92a6b141f69e713df4c663dae9a351ed06f3141a03001516239c18aa27ce81e0"
 
-[target.x86_64-unknown-linux-musl]
-image = "meldron/psonoci_builder:x86_64-unknown-linux-musl"
-pre-build = [
-    '''set -eu
-    # Keep this pin synchronized with sbom/tool-versions.env; tests enforce it.
-    auditable_version="0.7.5"
-    marker="$CARGO_HOME/.psonoci-auditable-wrapper-$auditable_version"
-    if [ ! -e "$marker" ]; then
-        rustup toolchain install 1.99.1 --profile minimal
-        rustup default 1.99.1
-        rustup target add x86_64-unknown-linux-musl --toolchain 1.99.1
-        real_cargo="$(rustup which cargo)"
-        real_rustc="$(rustup which rustc)"
-        RUSTC="$real_rustc" "$real_cargo" install --locked cargo-auditable --version "$auditable_version"
-        cargo_proxy="$(command -v cargo)"
-        rm -f "$cargo_proxy"
-        printf '#!/bin/sh\nexport RUSTC="%s"\nexec "%s" auditable "$@"\n' "$real_rustc" "$real_cargo" >"$cargo_proxy"
-        chmod +x "$cargo_proxy"
-        touch "$marker"
-    fi''',
-    '''chmod -R a+rwX "$CARGO_HOME" "$RUSTUP_HOME"''',
-]
+[target.armv7-unknown-linux-gnueabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-gnueabihf@sha256:4a08bebb60f08d52c1885b643a768f163c7318c05f91cf119f6c02855ea52699"
 
 [target.x86_64-pc-windows-gnu]
 dockerfile = "./build_files/Dockerfile-x86_64-pc-windows-gnu"

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -17,16 +16,14 @@ STATIC_HOST = 'x86_64-unknown-linux-musl'
 OPENSSL = Path('vendor/openssl-src/openssl')
 
 
-def prepare(target: str, image: str) -> str:
-    if target not in cross_toolchain.LINUX_TARGETS or not re.fullmatch(
-            rf'ghcr\.io/cross-rs/{re.escape(target)}@sha256:[0-9a-f]{{64}}', image):
-        raise RuntimeError(f'{target} requires a digest-pinned upstream Cross image')
+def prepare(target: str) -> tuple[str, str]:
+    image = cross_toolchain.pinned_image(target)
     version = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text())['toolchain']['channel']
     rustc = subprocess.check_output(['rustc', '-vV'], cwd=ROOT, text=True).splitlines()
     if f'host: {HOST}' not in rustc or f'release: {version}' not in rustc:
         raise RuntimeError(f'Linux evidence builds require Rust {version} on {HOST}')
     subprocess.run(['rustup', 'target', 'add', *sorted({target, STATIC_HOST})], cwd=ROOT, check=True)
-    return cross_toolchain.check_toolchain(target, image)
+    return image, cross_toolchain.check_toolchain(target, image)
 
 
 def stage_sources(work: Path):

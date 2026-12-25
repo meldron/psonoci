@@ -456,7 +456,7 @@ class NativeAndNormalizationTests(unittest.TestCase):
             sbom.evidence_serial("commit", "target", "different-hash", "timestamp"),
         )
 
-    def test_cross_auditable_pins_match_tool_versions(self):
+    def test_windows_gnu_cross_auditable_pin_matches_tool_versions(self):
         versions = dict(
             line.split("=", 1)
             for line in (ROOT / "sbom" / "tool-versions.env")
@@ -464,22 +464,27 @@ class NativeAndNormalizationTests(unittest.TestCase):
             .splitlines()
             if line and not line.startswith("#")
         )
-        cross_config = (ROOT / "Cross.toml").read_text(encoding="utf-8")
-        pins = set(re.findall(r'auditable_version="([^"]+)"', cross_config))
-        self.assertEqual(pins, {versions["CARGO_AUDITABLE_VERSION"]})
-        self.assertNotIn("${CARGO_AUDITABLE_VERSION", cross_config)
-
-    def test_all_github_cross_targets_embed_audit_data(self):
         config = tomllib.loads((ROOT / "Cross.toml").read_text())
-        for workflow in ["ci.yml", "release.yml"]:
+        commands = "\n".join(config["target"]["x86_64-pc-windows-gnu"]["pre-build"])
+        pins = set(re.findall(r'auditable_version="([^"]+)"', commands))
+        self.assertEqual(pins, {versions["CARGO_AUDITABLE_VERSION"]})
+        self.assertNotIn("${CARGO_AUDITABLE_VERSION", commands)
+
+    def test_linux_build_matrices_share_unmodified_pinned_cross_images(self):
+        config = tomllib.loads((ROOT / "Cross.toml").read_text())
+        linux = {t for t in sbom.runtime_info.RUST_RUNTIME_TARGETS if "-linux-" in t}
+        self.assertEqual({t for t in config["target"] if "-linux-" in t}, linux)
+        gitlab = (ROOT / ".gitlab-ci.yml").read_text()
+        self.assertCountEqual(re.findall(r"^\s+BUILD_ENV: (\S+-linux-\S+)$", gitlab, re.M), linux)
+        for workflow in ("ci.yml", "release.yml"):
             text = (ROOT / ".github" / "workflows" / workflow).read_text()
             targets = re.findall(r"target: (\S+)\n\s+target_type: \S+\n\s+use_cross: true", text)
-            self.assertTrue(targets)
-            for target in targets:
-                with self.subTest(workflow=workflow, target=target):
-                    commands = "\n".join(config["target"][target]["pre-build"])
-                    self.assertIn(f"rustup target add {target}", commands)
-                    self.assertIn('auditable "$@"', commands)
+            self.assertCountEqual(targets, linux)
+        for target in linux:
+            with self.subTest(target=target):
+                settings = config["target"][target]
+                self.assertEqual(set(settings), {"image"})
+                self.assertRegex(settings["image"], rf"^ghcr\.io/cross-rs/{target}@sha256:[0-9a-f]{{64}}$")
 
     def test_github_release_inventory_covers_the_build_matrix(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()

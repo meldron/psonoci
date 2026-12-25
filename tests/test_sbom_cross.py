@@ -17,6 +17,27 @@ import linux_build
 
 
 class ToolchainTests(unittest.TestCase):
+    def test_release_pins_reject_mutable_wrong_and_modified_images(self):
+        target = 'x86_64-unknown-linux-musl'
+        image = f'ghcr.io/cross-rs/{target}@sha256:' + 'c' * 64
+        with tempfile.TemporaryDirectory() as directory, patch.object(cross, 'ROOT', Path(directory)):
+            path = cross.ROOT / 'Cross.toml'
+            config = f'[target.{target}]\nimage = "{image}"\n'
+            path.write_text(config)
+            self.assertEqual(cross.pinned_image(target), image)
+            for invalid in (
+                config.replace(image, f'ghcr.io/cross-rs/{target}:edge'),
+                config.replace(image, image[:-1]),
+                config.replace('cross-rs/x86_64', 'cross-rs/aarch64'),
+                config.replace('ghcr.io/cross-rs', 'example.com/custom'),
+                config + 'pre-build = ["true"]',
+                config + 'dockerfile = "Dockerfile"',
+                '[build]\npre-build = ["true"]\n' + config,
+            ):
+                with self.subTest(config=invalid), self.assertRaises(RuntimeError):
+                    path.write_text(invalid)
+                    cross.pinned_image(target)
+
     def test_reads_only_the_locked_probe_including_attribution(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
