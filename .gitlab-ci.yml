@@ -495,7 +495,7 @@ validate-release-runtime:
   stage: sbom-validate
   script:
     - apt-get update
-    - apt-get install -y python3 openssl gnupg
+    - apt-get install -y git python3 openssl gnupg
     - python3 -m unittest discover -s tests -p 'test_sbom*.py' -v
     - python3 -m unittest discover -s tests -p 'test_gitlab*.py' -v
     - mkdir -p validation-reports

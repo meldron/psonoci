@@ -78,16 +78,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', required=True)
     parser.add_argument('--cross', action='store_true', help='Use the pinned Linux image in Cross.toml')
-    parser.add_argument('--image', help=argparse.SUPPRESS)
     parser.add_argument('--linker', help='Explicit real linker driver for native builds')
     args = parser.parse_args()
     environment = dict(os.environ)
     if args.cross and 'windows' in args.target:
         parser.error('Windows runtime evidence requires a native Windows build runner')
-    # Accept only the previous CI argument during the provider rollout.
-    # Image selection always comes from Cross.toml.
-    if args.image and args.image != f'meldron/psonoci_builder:{args.target}':
-        parser.error('Linux builder images are pinned in Cross.toml')
     auditable = None
     if args.cross:
         if args.linker:
@@ -110,13 +105,6 @@ def main():
     image = 'native'
     if args.cross:
         image, linker = linux_build.prepare(args.target)
-        if args.image and args.target == 'armv7-unknown-linux-gnueabihf':
-            # Pre-migration CI installs a plugin linked against newer host glibc.
-            root = ROOT / '.sbom-tools' / 'compat'
-            run(['cargo', 'install', '--locked', '--target', linux_build.STATIC_HOST, '--root',
-                 str(root), 'cargo-auditable', '--version', auditable_version])
-            auditable = root / 'bin/cargo-auditable'
-            auditable_version = installed_auditable_version(environment, auditable)
     elif 'msvc' in args.target:
         linker = args.linker or msvc_environment(environment)
     elif 'windows-gnu' in args.target:

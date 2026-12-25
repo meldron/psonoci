@@ -123,6 +123,16 @@ class LinuxBuildTests(unittest.TestCase):
         self.target = 'armv7-unknown-linux-gnueabihf'
         self.image = f'ghcr.io/cross-rs/{self.target}@sha256:' + 'b' * 64
 
+    def test_release_cli_cannot_override_the_image_or_linker(self):
+        helper = cross.ROOT / 'scripts/build-with-runtime-evidence.py'
+        for option, value, message in (('--image', self.image, '--image'), ('--linker', 'custom-ld', 'linker')):
+            with self.subTest(option=option):
+                result = subprocess.run(
+                    [sys.executable, str(helper), '--target', self.target, '--cross', option, value],
+                    check=False, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+
     def test_linux_link_evidence_is_tied_to_the_tools_and_target(self):
         gnu = {'target': self.target, 'builderImage': self.image, 'cargoAuditableVersion': '1.0',
                'imports': [{'name': 'libc.so.6'}, {'name': 'ld-linux-armhf.so.3',

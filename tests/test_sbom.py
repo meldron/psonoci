@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import tarfile
 import tempfile
@@ -16,7 +15,7 @@ import tomllib
 import unittest
 import zipfile
 from pathlib import Path
-
+from typing import ClassVar
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "sbom"
@@ -263,7 +262,7 @@ class PolicyAndReleaseTests(unittest.TestCase):
 
 
 class ReleaseSetTests(unittest.TestCase):
-    targets = ["x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
+    targets: ClassVar[list[str]] = ["x86_64-unknown-linux-musl", "x86_64-pc-windows-msvc"]
 
     def create_release_files(self, directory, suffix=".asc"):
         for target in self.targets:
@@ -475,7 +474,7 @@ class NativeAndNormalizationTests(unittest.TestCase):
         linux = {t for t in sbom.runtime_info.RUST_RUNTIME_TARGETS if "-linux-" in t}
         self.assertEqual({t for t in config["target"] if "-linux-" in t}, linux)
         gitlab = (ROOT / ".gitlab-ci.yml").read_text()
-        self.assertCountEqual(re.findall(r"^\s+BUILD_ENV: (\S+-linux-\S+)$", gitlab, re.M), linux)
+        self.assertCountEqual(re.findall(r"^\s+BUILD_ENV: (\S+-linux-\S+)$", gitlab, re.MULTILINE), linux)
         for workflow in ("ci.yml", "release.yml"):
             text = (ROOT / ".github" / "workflows" / workflow).read_text()
             targets = re.findall(r"target: (\S+)\n\s+target_type: \S+\n\s+use_cross: true", text)
