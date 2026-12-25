@@ -501,18 +501,45 @@ Linux uses a vendored OpenSSL 3.5 LTS release. See
 
 Tests run with Rust `1.99.1`, as pinned in `rust-toolchain.toml`.
 
-### cross
+### Linux builds with Cross
 
-[cross](https://github.com/rust-embedded/cross) (which uses `docker`) is used to cross compile `psonoci` to several architectures.
-
-After installing `cross`, initialize the same source submodule and run:
+On an x86_64 Linux host with Rust and Docker, use the
+[Cross CLI](https://github.com/cross-rs/cross) for a local build.
+[Cross.toml](Cross.toml) pins the same upstream
+images used by GitLab CI and GitHub Actions. The CLI version is independent
+of these image digests.
 
 ```sh
 git submodule update --init --depth 1 vendor/openssl-src/openssl
-cross build --target aarch64-unknown-linux-musl --release
+. sbom/tool-versions.env
+cargo install --locked cross --version "$CROSS_VERSION"
+
+target=aarch64-unknown-linux-musl
+cross build --locked --release --target "$target"
 ```
 
-`Cross.toml` defines which docker images are used to compile the binary. The images itself are build with the `Dockerfile`s located in `./build_files`.
+The executable is in `target/$target/release/psonoci`. The convenience script
+`./docker_build_linux_musl.sh` builds x86_64 musl and places a stripped copy
+in `build/psonoci`.
+
+When switching between toolchains, give each image a separate Cargo target
+directory. In particular, host build scripts cached by a musl image can
+require a newer glibc than the ARMv7 GNU image provides. Fetching the locked
+crates on the host also lets that older image build offline.
+
+```sh
+target=armv7-unknown-linux-gnueabihf
+cargo fetch --locked --target "$target"
+CARGO_TARGET_DIR="$PWD/target/cross-$target" \
+    cross build --locked --offline --release --target "$target"
+```
+
+This places the GNU binary in `target/cross-$target/$target/release/psonoci`.
+
+For a release binary with embedded dependency data, linker evidence and an
+SBOM, follow [Generate locally](SBOM.md#generate-locally). See
+[Updating the Linux images](SBOM.md#updating-the-linux-images) for the
+compiler checks and digest refresh procedure.
 
 ### Psono compatibility tests
 
@@ -585,18 +612,9 @@ The GitLab and GitHub release pipelines build archives for these eight targets:
 -   armv7-unknown-linux-gnueabihf
 -   armv7-unknown-linux-musleabihf
 
-The ARMv7 musl build is statically linked, providing an alternative to the
-glibc ARMv7 build.
-GitHub CI additionally tests `x86_64-unknown-linux-gnu`. Release archives use
-musl for Linux x86_64.
-
-~~Sadly I have to drop support for `armv7-unknown-linux-musleabihf` until Rust is able to link against `MUSL v1.2.2`.~~
-
-~~Falling back to `MUSL <=1.1` is no longer an option because of [CVE-2020-28928](https://www.openwall.com/lists/musl/2020/11/19/1)~~
-
-Since version `0.4` the `armv7-unknown-linux-musleabihf` target is back!
-
-Since version `0.4` the `aarch64-apple-darwin` target is also build and released.
+The three Linux musl binaries are statically linked. The ARMv7 GNU binary
+uses the hard-float dynamic loader `/lib/ld-linux-armhf.so.3` and is tested
+against glibc 2.23. Both CI systems also run host tests on x86_64 GNU/Linux.
 
 ## Install
 

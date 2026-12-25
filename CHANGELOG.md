@@ -14,6 +14,12 @@
 - PEM files can now contain multiple certificates. Use `--tls-root-store custom-only` to trust only the supplied PEM or DER certificates. This mode requires at least one certificate and rejects disabled verification.
 - Rustls uses AWS-LC on 64-bit Linux, macOS and Windows MSVC release targets. ARMv7 and Windows GNU use ring.
 
+## Linux builds
+
+- GitLab CI, GitHub Actions and local Cross builds now share four upstream image digests in `Cross.toml`. Linux releases no longer require project-built images. The ARMv7 GNU build retains its glibc 2.23 baseline.
+- Linux release builds run the locked AWS-LC compiler regression test at `-O2` and `-O3` on every target, using QEMU for ARM. The three musl toolchains now use GCC 14.4.0.
+- Use `scripts/build-with-runtime-evidence.py --target <triple> --cross` for Linux release evidence. See [SBOM.md](SBOM.md#generate-locally) for the required static Cargo plugin.
+
 ## Release SBOM
 
 - CycloneDX SBOMs now list AWS-LC separately on targets that link it. The entry records the native version, source commit, license, checksums and dependency from `aws-lc-sys`. Release checks reject mismatches between the linked archive, the locked registry package and the SBOM.

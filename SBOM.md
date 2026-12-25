@@ -55,11 +55,13 @@ The release pipeline builds and checks each SBOM as follows:
 GitHub build jobs also produce GitHub artifact attestations for each archive
 and SBOM, binding their digests to the workflow, runner and source commit.
 The workflow commit identifies the collector and recorder implementation.
-Release actions are pinned by commit and Cross by version. The captured image
-digest identifies the Cross base image; pre-build hooks modify the effective
-builder. Native runner and package installations are not hermetic. Attestations
-authenticate build claims; they do not establish inventory completeness. GitLab
-currently publishes detached signatures without this GitHub provenance layer.
+Release actions are pinned by commit. For Linux, `builderImage` in the
+SBOM's signed runtime evidence identifies the unmodified upstream Cross
+image by registry digest. The runner supplies Rust, the audit plugin and the link
+recorder separately. Host tool installations and native builds still depend
+on the runner. Attestations authenticate build claims without guaranteeing
+inventory completeness. GitLab publishes detached signatures independently
+of GitHub Actions.
 
 New GitHub releases stay in draft during the build and checks. The workflow
 uploads the files to the release's Assets section and checks that the uploaded
@@ -160,7 +162,7 @@ release targets shared by GitLab and the secondary GitHub workflow.
 This runs in local builds and CI workflows that use
 `scripts/build-with-runtime-evidence.py`. The helper installs the corresponding
 host-side Rust target distribution and checks that its archives exactly match
-the inputs captured inside Cross. Rust release and source commit must agree.
+the inputs captured at the final link. Rust release and source commit must agree.
 The resulting `psonoci.runtime.json` already contains the enrichment; the
 normal SBOM generation command consumes it without additional flags.
 
@@ -241,7 +243,7 @@ The ARMv7 and Windows GNU builds use ring. A lockfile entry alone never adds
 AWS-LC to the inventory.
 
 The release helper sets `AWS_LC_SYS_USE_SYSTEM=0` and `AWS_LC_SYS_STATIC=1`.
-Cross forwards both variables. The link recorder checks the effective values,
+The helper passes both into the Linux container. The recorder checks the values,
 including target-specific overrides, and requires `AWS_LC_SYS_SYSTEM_DIR` to
 be absent for AWS-LC builds. The collector records the SHA-512 of the linked
 `aws-lc-sys` Rust archive and reads the native version string from that input.
@@ -281,69 +283,87 @@ The Python script uses only the standard library and needs no package
 installation or virtual environment. If it gains third-party dependencies,
 add `pyproject.toml` and `uv.lock` in the same change and run it with `uv run`.
 
-Docker runs the same official CycloneDX schema validator used in CI. The build
-and SBOM scripts do not require it for native builds.
+Linux release builds need an x86_64 GNU/Linux host with Git, rustup, a host
+C compiler and a Docker client connected to a Linux amd64 daemon. The daemon
+can be remote, as in GitLab CI. Native builds can run without Docker. The
+schema validation example below uses Docker on the local host.
 
 ## Generate locally
 
-Install the pinned build and scan tools once:
+Run the following commands at the repository root. Install the pinned Syft
+from an official Anchore package or release archive. Check that `syft version`
+matches `SYFT_VERSION` in [the tool pins](sbom/tool-versions.env).
+
+### Linux release builds
 
 ```sh
-set -a
+git submodule update --init --depth 1 vendor/openssl-src/openssl
 . sbom/tool-versions.env
-set +a
+rustup target add x86_64-unknown-linux-musl
+cargo install --locked --target x86_64-unknown-linux-musl \
+  --root "$PWD/.sbom-tools/linux-tools" cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+export PATH="$PWD/.sbom-tools/linux-tools/bin:$PATH"
+
+target=x86_64-unknown-linux-musl
+python3 scripts/build-with-runtime-evidence.py --target "$target" --cross
+```
+
+Substitute any of the four Linux targets in [Cross.toml](Cross.toml). The
+static plugin and link recorder run even in the older ARMv7 GNU image.
+The helper installs the required Rust target with rustup. It reads the image
+digest from the target entry, checks the daemon's image identity and platform,
+and verifies the target compiler and linker before compiling the application.
+The helper uses Docker directly. The [local build instructions](README.md#linux-builds-with-cross)
+cover the separate Cross CLI.
+
+GitLab CI and GitHub Actions run this same command. GitLab uses its own
+Docker-in-Docker service and can build and release independently of GitHub
+Actions. A configured Docker context or `DOCKER_HOST` selects the daemon.
+
+1. The client verifies the pinned OpenSSL checkout and runs `cargo vendor --locked`.
+   It stages the build manifests and configuration, tracked Rust sources,
+   OpenSSL adapter and submodule files, locked dependencies, pinned Rust
+   tools and host and target libraries, audit plugin and static link recorder.
+   The host Cargo home, Git metadata and CI credentials stay on the client.
+2. The helper creates a container from the pinned image and transfers the
+   staged files with `docker cp`. There are no bind mounts or image build
+   steps. Inside the container, `cargo auditable rustc` builds offline with
+   networking disabled. Only the final application link uses the recorder.
+3. The build checks the embedded `.dep-v0` section and runs `psonoci --version`
+   under QEMU for ARM or directly on x86_64. The client checks the container
+   exit status, copies out the binary, link capture and Cargo timings, then
+   removes the container even if the build or transfer fails. It verifies
+   linkage and enriches the evidence against the host Rust distribution.
+
+### Native builds
+
+For native Windows and macOS release jobs, install the pinned plugin for the
+host and omit `--cross`. This example builds for Apple Silicon.
+
+```sh
+. sbom/tool-versions.env
 cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
-
-# Install "$SYFT_VERSION" using an official Anchore package or release archive,
-# then confirm the version:
-syft version
+python3 scripts/build-with-runtime-evidence.py --target aarch64-apple-darwin
 ```
 
-Build the executable with embedded dependency data. For a native Linux build:
+A native Linux development build can use `--target x86_64-unknown-linux-gnu`
+after initializing the OpenSSL submodule.
 
-```sh
-python3 scripts/build-with-runtime-evidence.py --target x86_64-unknown-linux-gnu
-```
+### Archive and generate the SBOM
 
-For a Cross target:
+The helper writes `psonoci.runtime.json` beside the executable after validation
+and enrichment. Raw input copies and link traces are in
+`target/<target>/release/runtime-capture/`. Generate the SBOM from the exact
+binary and its sidecar. Use `--runtime-evidence` to supply a different path
+to that sidecar.
 
-```sh
-python3 scripts/build-with-runtime-evidence.py \
-  --target x86_64-unknown-linux-musl --cross \
-  --image meldron/psonoci_builder:x86_64-unknown-linux-musl
-```
-
-Cross does not forward arbitrary Cargo plugin subcommands into its container.
-`Cross.toml` installs a Cargo wrapper that runs `cargo auditable build` when
-Cross calls `cargo build`.
-
-Cross installs the wrapper while it builds the custom image, before the build
-container's environment variables are available. `Cross.toml` therefore repeats
-the version pin from `sbom/tool-versions.env`. A unit test checks that the pins
-match. A cache marker includes the tool version so a pin change triggers
-reinstallation. The custom builder Dockerfiles also install the wrapper.
-
-The helper uses `cargo rustc` through cargo-auditable for the final application
-link. It compiles a static host recorder for Cross, requiring no Python inside
-the builder image. The Cross base image is resolved to an immutable digest/ID
-for that build; Cross pre-build hooks still run on that base.
-
-Raw input copies and traces are retained in
-`target/<target>/release/runtime-capture/`. The collector writes
-`psonoci.runtime.json` beside the executable. Generation requires that same
-binary and evidence; `--runtime-evidence` can specify another evidence path.
-Cargo's `--timings` report records individual build units, including the
-`openssl-sys` build-script execution that compiles vendored OpenSSL. GitHub retains
-these HTML reports in its diagnostic artifacts. The Linux x86_64 release job also
-runs the final static executable against a disposable local HTTPS API, checking
-TLS 1.2 and 1.3 with both backends, certificate and hostname verification,
-backend selection, trust stores and invalid Linux CA paths.
-GitLab transports this file with build artifacts. The public release asset set
-stays at four files per target, because the evidence is embedded in the SBOM.
-The temporary host recorder lives in the ignored `.sbom-tools/` directory so
-remote Cross builds copy it with project sources. Remote builds must copy the
-capture directory back as well; the helper enables full target-directory copy
-for Cross versions that otherwise return only Cargo-declared artifacts.
+GitLab transports the sidecar with the build artifacts. The public release
+still has four files per target because the SBOM embeds the runtime evidence.
+Cargo timing reports in `target/cargo-timings/` include the `openssl-sys`
+build script that compiles vendored OpenSSL. GitHub retains the reports in
+release diagnostics. Both providers test the x86_64 musl binary against a
+local HTTPS API, covering TLS 1.2 and 1.3, both backends, certificate and
+hostname checks, trust stores and invalid Linux CA paths.
 
 Create the release archive from that exact binary:
 
@@ -396,6 +416,47 @@ disagree, or the archive contains a different binary. It also stops if Syft
 misses a runtime package or dependency relationship reported by Cargo.
 `sbom/overrides.json` supplies metadata that upstream packages lack. Review
 these overrides when `Cargo.lock` changes.
+
+## Updating the Linux images
+
+[Cross.toml](Cross.toml) is the only place to change a Linux builder pin.
+The three musl digests were selected from `edge` with GCC 14.4.0. The ARMv7
+GNU digest was selected from `0.2.5` with GCC 5.4.0 to retain the glibc 2.23
+sysroot. The Cross CLI version in `sbom/tool-versions.env` does not select
+an image. Review changes to the GNU baseline explicitly.
+
+Inspect the candidate with Docker Buildx. Check for a `linux/amd64` builder
+and use the top-level `Digest` from the registry. The image name always uses
+the Rust target, even when the image's compiler uses a shorter target name.
+
+```sh
+target=aarch64-unknown-linux-musl
+repository="ghcr.io/cross-rs/$target"
+docker buildx imagetools inspect "$repository:edge"
+# Replace the placeholder with the complete sha256 digest from the output.
+candidate="$repository@sha256:<64 lowercase hex digits>"
+python3 scripts/cross_toolchain.py --target "$target" --image "$candidate"
+```
+
+The diagnostic checks the crates.io archive against `Cargo.lock` and reads
+`memcmp_invalid_stripped_check.c` from `aws-lc-sys` with its original attribution.
+That crate skips this execution check during cross-compilation. The release
+helper runs it for every Linux target, including ARMv7 with ring. It checks
+the compiler and linker target triples, then compiles and executes the probe
+at both `-O2` and `-O3` using QEMU for ARM. Each run must exit successfully
+and report a nonzero comparison result. The previous GCC 9.2.0 musl
+builders reproduced [GCC bug 95189](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=95189)
+at both levels.
+
+After reviewing the candidate, replace that target's `image` value with the
+tested `ghcr.io/cross-rs/<target>@sha256:…` reference. Keep the upstream
+image unmodified. Run the diagnostic again without `--image`, then build and
+verify the archive and SBOM as described above. Check the recorded digest,
+OpenSSL and AWS-LC or ring identities, and ELF imports. The musl targets must
+be static. ARMv7 GNU must run with the hard-float loader and glibc 2.23.
+For changes to the shared helper, exercise all four Linux targets on a
+GitLab branch and a GitHub pull request. Neither needs a release tag.
+Reverting the digest in Git restores the previous toolchain.
 
 ## Unresolved runtime providers
 
