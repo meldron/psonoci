@@ -494,6 +494,16 @@ class NativeAndNormalizationTests(unittest.TestCase):
         self.assertEqual(set(targets), matrix_targets)
         self.assertEqual(len(targets), len(matrix_targets))
 
+    def test_gitlab_linux_builds_use_the_shared_helper_with_dind(self):
+        workflow = (ROOT / ".gitlab-ci.yml").read_text()
+        linux = workflow.split(".build-cross-base-script:", 1)[1].split(".build-native-windows:", 1)[0]
+        self.assertIn('python3 scripts/build-with-runtime-evidence.py --target "$BUILD_ENV" --cross\n', linux)
+        self.assertIn("docker:25-dind", linux)
+        self.assertIn("DOCKER_HOST: tcp://docker:2375", linux)
+        self.assertIn('cargo install --locked --target x86_64-unknown-linux-musl cargo-auditable', linux)
+        for legacy in ("--image", "docker build", "CROSS_REMOTE", "cargo install --locked cross"):
+            self.assertNotIn(legacy, linux)
+
     def test_gitlab_release_inventory_covers_the_packaged_targets(self):
         workflow = (ROOT / ".gitlab-ci.yml").read_text()
         policy = workflow.split("\nvalidate-release-policy:\n", 1)[1].split("\n  dependencies:", 1)[0]

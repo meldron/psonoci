@@ -37,35 +37,29 @@ check-release-validation-isolation:
   script:
     - set -a; . sbom/tool-versions.env; set +a
     - apt-get update
-    - apt-get install -y git curl build-essential ca-certificates iptables libdevmapper1.02.1 python3
-    # - curl -fL https://getcli.jfrog.io | sh
-    # - ./jfrog config add rt-server-1 --artifactory-url=https://psono.jfrog.io/psono --user=gitlab --password=$artifactory_credentials --overwrite
-    - curl -fSL "https://download.docker.com/linux/ubuntu/dists/jammy/pool/stable/amd64/containerd.io_1.6.28-1_amd64.deb" -o containerd.deb && echo "3fcc3e44e6d507c346ae05bbaef8f4bb04dfa8da9f04af658537f7e373c91340 containerd.deb" | sha256sum -c -
-    - curl -fSL "https://download.docker.com/linux/ubuntu/dists/jammy/pool/stable/amd64/docker-buildx-plugin_0.12.1-1~ubuntu.22.04~jammy_amd64.deb" -o docker-buildx-plugin.deb && echo "3fb7cd11fd9bf7c31d81c1afa96c023519d9e6e17422192aa4d0aa2767ed0776 docker-buildx-plugin.deb" | sha256sum -c -
+    - apt-get install -y git curl build-essential ca-certificates python3
+    # The job only needs the client. The docker:25-dind service runs the daemon.
     - curl -fSL "https://download.docker.com/linux/ubuntu/dists/jammy/pool/stable/amd64/docker-ce-cli_25.0.3-1~ubuntu.22.04~jammy_amd64.deb" -o docker-ce-cli.deb && echo "624abe860a3d9dd190c278263b3ae115d54ce1135774a79f84026a6ec6ebafd1 docker-ce-cli.deb" | sha256sum -c -
-    - curl -fSL "https://download.docker.com/linux/ubuntu/dists/jammy/pool/stable/amd64/docker-ce_25.0.3-1~ubuntu.22.04~jammy_amd64.deb" -o docker-ce.deb && echo "63c7703814558a829ab3cc37c8018c050c9dad56f99c261090500f6c87821fd1 docker-ce.deb" | sha256sum -c -
-    - dpkg -i ./containerd.deb ./docker-ce.deb ./docker-ce-cli.deb ./docker-buildx-plugin.deb
+    - dpkg -i ./docker-ce-cli.deb
     - docker info
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+    - curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o /tmp/rustup-init.sh
+    - sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
     - source /root/.cargo/env
-    - rustup --version
-    - rustup toolchain install "${RUST_TOOLCHAIN}"
-    - rustup default "${RUST_TOOLCHAIN}"
-    # gitlab ci build uses docker images from jfrog and not dockerhub
-    # - mv Cross_Gitlab.toml Cross.toml
     - cargo --version
-    - cargo install --locked cross --version "${CROSS_VERSION}"
-    - cross --version
     # Run host tests once. Only the four live badssl.com checks need a public server.
     - |
       if [ "$BUILD_ENV" = "x86_64-unknown-linux-musl" ]; then
         apt-get install -y cmake perl openssl
+        rustup component add rustfmt
         cargo fmt --all -- --check
+        python3 -m unittest discover -s tests -p 'test_sbom*.py' -v
         CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -- --skip badssl_make_request__
       fi
-    - cargo install --locked cargo-auditable --version "${CARGO_AUDITABLE_VERSION}"
+    # The host plugin must also run on the ARMv7 GNU image's older glibc.
+    - rustup target add x86_64-unknown-linux-musl
+    - cargo install --locked --target x86_64-unknown-linux-musl cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
     - python3 scripts/test-sbom-linker.py
-    - python3 scripts/build-with-runtime-evidence.py --target "$BUILD_ENV" --cross --image "meldron/psonoci_builder:$BUILD_ENV"
+    - python3 scripts/build-with-runtime-evidence.py --target "$BUILD_ENV" --cross
 
 .build-cross-base:
   stage: build
@@ -89,8 +83,6 @@ check-release-validation-isolation:
 
 .build-cross-linux:
   extends: .build-cross-base
-  variables:
-    CROSS_REMOTE: "1"
   artifacts:
     name: "${BUILD_ENV}_${CI_COMMIT_REF_NAME}"
     paths:
@@ -105,8 +97,6 @@ check-release-validation-isolation:
       if [ "$BUILD_ENV" = "x86_64-unknown-linux-musl" ]; then
         python3 scripts/test-release-binary-tls.py "target/$BUILD_ENV/release/psonoci"
       fi
-    # - ./jfrog rt u --target-props="CI_COMMIT_REF_NAME=$CI_COMMIT_REF_NAME;CI_COMMIT_SHA=$CI_COMMIT_SHA;CI_COMMIT_URL=$CI_PROJECT_URL/commit/$CI_COMMIT_SHA;CI_PROJECT_ID=$CI_PROJECT_ID;CI_PROJECT_NAME=$CI_PROJECT_NAME;CI_PROJECT_NAMESPACE=$CI_PROJECT_NAMESPACE;CI_PROJECT_URL=$CI_PROJECT_URL;CI_PIPELINE_ID=$CI_PIPELINE_ID;CI_PIPELINE_URL=$CI_PROJECT_URL/pipelines/$CI_PIPELINE_ID;CI_JOB_ID=$CI_JOB_ID;CI_JOB_URL=$CI_PROJECT_URL/-/jobs/$CI_JOB_ID;CI_JOB_NAME=$CI_JOB_NAME;CI_JOB_STAGE=$CI_JOB_STAGE;CI_RUNNER_ID=$CI_RUNNER_ID;GITLAB_USER_ID=$GITLAB_USER_ID;CI_SERVER_VERSION=$CI_SERVER_VERSION" "target/${BUILD_ENV}/release/psonoci" "psono/ci/${CI_COMMIT_REF_NAME}/${BUILD_ENV}/psonoci"
-    # - ./jfrog rt sp "psono/ci/${CI_COMMIT_REF_NAME}/${BUILD_ENV}/psonoci" "CI_COMMIT_TAG=$CI_COMMIT_TAG" || true
 
 .build-native-windows:
   stage: build
