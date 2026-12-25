@@ -13,6 +13,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import linux_build
 import runtime_evidence as runtime_info
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,9 +29,12 @@ def run(command, **kwargs):
     return subprocess.run(command, cwd=ROOT, check=True, **kwargs)
 
 
-def installed_auditable_version(environment):
-    output = subprocess.check_output(['cargo', 'install', '--list'], cwd=ROOT, env=environment, text=True)
-    versions = re.findall(r'^cargo-auditable v([^\s:]+):$', output, re.M)
+def installed_auditable_version(environment, executable=None):
+    command = ['cargo', 'install', '--list']
+    if executable:
+        command.extend(['--root', str(executable.parent.parent)])
+    output = subprocess.check_output(command, cwd=ROOT, env=environment, text=True)
+    versions = re.findall(r'^cargo-auditable v([^\s:]+):$', output, re.MULTILINE)
     expected = runtime_info.pinned_tools()['CARGO_AUDITABLE_VERSION']
     if versions != [expected]:
         raise RuntimeError(f'Install cargo-auditable {expected}; installed Cargo package record is {versions}')
@@ -56,13 +60,14 @@ def prepare_remote_cross_image(target, base_image, environment):
     return image
 
 
-def enrich_rust_runtime(target, evidence, environment):
+def enrich_rust_runtime(target, evidence, environment, *, target_installed=False):
     if target not in runtime_info.RUST_RUNTIME_TARGETS:
         return
     # Cross captures inputs inside its toolchain. Verify them against the same
     # target distribution installed on the host before assigning Cargo versions.
     # Native and Cross builds both use the repository's pinned Rust toolchain.
-    run(['rustup', 'target', 'add', target], env=environment)
+    if not target_installed:
+        run(['rustup', 'target', 'add', target], env=environment)
     sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], cwd=ROOT,
                                       env=environment, text=True).strip()
     catalog = ROOT / '.sbom-tools' / 'rust-runtime' / target
@@ -109,18 +114,32 @@ def main():
     environment = dict(os.environ)
     if args.cross and 'windows' in args.target:
         parser.error('Windows runtime evidence requires a native Windows build runner')
-    auditable_version = installed_auditable_version(environment)
+    upstream = args.cross and args.image and args.image.startswith('ghcr.io/cross-rs/')
+    auditable = None
+    if upstream:
+        if args.linker:
+            parser.error('the upstream image supplies the verified target linker')
+        plugin = shutil.which('cargo-auditable')
+        if not plugin:
+            parser.error('cargo-auditable is required on PATH')
+        auditable = Path(plugin).absolute()
+    auditable_version = installed_auditable_version(environment, auditable)
     openssl_source = runtime_info.vendored_openssl_source(verify_checkout=True) if 'linux' in args.target else None
     for key, value in environment.items():
         prefix = args.target.replace('-', '_').upper()
         if key in ('OPENSSL_NO_VENDOR', prefix + '_OPENSSL_NO_VENDOR') and value != '0':
             parser.error(f'{key} disables the required vendored OpenSSL build')
+        if key in ('OPENSSL_STATIC', prefix + '_OPENSSL_STATIC') and value == '0':
+            parser.error(f'{key} disables the required static OpenSSL build')
     # aws-lc-sys can discover a system installation even without an explicit
     # path. Only attribute its vendored sources when building them statically.
     environment.update(AWS_LC_SYS_USE_SYSTEM='0', AWS_LC_SYS_STATIC='1')
     image = 'native'
     target_key = args.target.upper().replace('-', '_')
-    if args.cross:
+    if upstream:
+        image = args.image
+        linker = linux_build.prepare(args.target, image)
+    elif args.cross:
         cross_version = subprocess.check_output(['cross', '--version'], env=environment, text=True).splitlines()[0]
         expected_cross = runtime_info.pinned_tools()['CROSS_VERSION']
         if cross_version != f'cross {expected_cross}':
@@ -184,7 +203,8 @@ def main():
         if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'AMD64'):
             parser.error('Cross evidence capture currently requires a Linux x86_64 build host')
         # The recorder must also run in old Cross images with older glibc.
-        run(['rustup', 'target', 'add', 'x86_64-unknown-linux-musl'])
+        if not upstream:
+            run(['rustup', 'target', 'add', 'x86_64-unknown-linux-musl'])
         command += ['--target', 'x86_64-unknown-linux-musl']
     run(command, env=compile_env)
     release = ROOT / 'target' / args.target / 'release'
@@ -193,20 +213,25 @@ def main():
     if capture.exists():
         shutil.rmtree(capture)
     evidence.unlink(missing_ok=True)
-    builder = ['cross'] if args.cross else ['cargo', 'auditable']
-    # Restrict the recorder to the final application link; build scripts and
-    # procedural macros continue to use the original host linker.
-    # Always relink: Cargo freshness does not know that capture files were removed.
-    run(['cargo', 'clean', '--package', 'psonoci', '--target', args.target, '--release', '--target-dir', str(ROOT / 'target')], env=environment)
-    # Cross mounts the workspace under its container path, which can differ
-    # from the runner's absolute checkout path. Cargo runs the root crate here.
-    linker_path = wrapper.relative_to(ROOT).as_posix() if args.cross else str(wrapper)
-    run([*builder, 'rustc', '--locked', '--release', '--timings', '--bin', 'psonoci', '--target', args.target, '--target-dir', str(ROOT / 'target'),
-         '--', '-C', f'linker={linker_path}'], env=environment)
     binary = release / ('psonoci.exe' if 'windows' in args.target else 'psonoci')
+    if upstream:
+        binary.unlink(missing_ok=True)
+        linux_build.build(args.target, image, wrapper, auditable, environment)
+    else:
+        builder = ['cross'] if args.cross else ['cargo', 'auditable']
+        # Always relink: Cargo freshness does not know that capture files were removed.
+        run(['cargo', 'clean', '--package', 'psonoci', '--target', args.target, '--release', '--target-dir', str(ROOT / 'target')], env=environment)
+        linker_path = wrapper.relative_to(ROOT).as_posix() if args.cross else str(wrapper)
+        run([*builder, 'rustc', '--locked', '--release', '--timings', '--bin', 'psonoci', '--target', args.target, '--target-dir', str(ROOT / 'target'),
+             '--', '-C', f'linker={linker_path}'], env=environment)
+    # Only expose the release sidecar once collection and enrichment succeed.
+    pending = capture / evidence.name
     run([os.fspath(Path(os.sys.executable)), str(ROOT / 'scripts/runtime_evidence.py'),
-         '--target', args.target, '--binary', str(binary), '--capture', str(capture), '--output', str(evidence)])
-    enrich_rust_runtime(args.target, evidence, environment)
+         '--target', args.target, '--binary', str(binary), '--capture', str(capture), '--output', str(pending)])
+    if upstream:
+        linux_build.verify_evidence(json.loads(pending.read_text()), args.target, image, auditable_version)
+    enrich_rust_runtime(args.target, pending, environment, target_installed=upstream)
+    pending.replace(evidence)
     print(f'Runtime evidence: {evidence}')
 
 

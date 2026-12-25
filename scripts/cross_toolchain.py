@@ -7,11 +7,11 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
 import tarfile
 import tomllib
 import urllib.request
+from pathlib import Path
 
 from runtime_evidence import RUST_RUNTIME_TARGETS
 
@@ -44,7 +44,7 @@ def probe_source() -> bytes:
 
 
 def inspect_image(image: str) -> dict:
-    result = subprocess.run(['docker', 'image', 'inspect', image], capture_output=True)
+    result = subprocess.run(['docker', 'image', 'inspect', image], check=False, capture_output=True)
     if result.returncode:
         subprocess.run(['docker', 'pull', '--platform', PLATFORM, image], check=True)
         result = subprocess.run(['docker', 'image', 'inspect', image], check=True, capture_output=True)
@@ -64,6 +64,9 @@ def check_toolchain(target: str, image: str) -> str:
     cc = env[f'CC_{key}']
     linker = env[f'CARGO_TARGET_{key.upper()}_LINKER']
     print(f"Checking {target} in {image} ({info['Id']})", flush=True)
+    if '@' not in image:
+        for digest in info['RepoDigests']:
+            print(f'Registry digest {digest}', flush=True)
     script = (ROOT / 'scripts/probe-cross-toolchain.sh').read_text()
     # Run by content ID even if the diagnostic was invoked with a mutable tag.
     subprocess.run(['docker', 'run', '--rm', '--platform', PLATFORM, '--network', 'none',
