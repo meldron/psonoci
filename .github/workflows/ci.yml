@@ -8,9 +8,8 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
-    env:
-      builder_image: meldron/psonoci_builder
     strategy:
+      fail-fast: false
       matrix:
         build: [ linux, linux-armv7, linux-aarch64, macos, win-gnu, win-msvc ]
         include:
@@ -59,7 +58,7 @@ jobs:
       - name: Get the version
         id: get_version
         shell: bash
-        run: echo "SHA8=$(echo ${GITHUB_SHA} | cut -c1-8)" >> $GITHUB_ENV
+        run: echo "SHA8=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -70,10 +69,11 @@ jobs:
         shell: bash
         run: |
           . sbom/tool-versions.env
-          echo "CARGO_AUDITABLE_VERSION=$CARGO_AUDITABLE_VERSION" >> "$GITHUB_ENV"
-          echo "SYFT_VERSION=$SYFT_VERSION" >> "$GITHUB_ENV"
-          echo "CROSS_VERSION=$CROSS_VERSION" >> "$GITHUB_ENV"
-          echo "GRYPE_VERSION=$GRYPE_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "CARGO_AUDITABLE_VERSION=$CARGO_AUDITABLE_VERSION"
+            echo "SYFT_VERSION=$SYFT_VERSION"
+            echo "GRYPE_VERSION=$GRYPE_VERSION"
+          } >> "$GITHUB_ENV"
           echo "syft_version=$SYFT_VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -86,31 +86,22 @@ jobs:
           targets: ${{ matrix.target }}
           components: rustfmt
 
-      - name: Install cross
-        if: matrix.use_cross
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
-        with:
-          tool: cross@${{ env.CROSS_VERSION }}
-
       - name: Install cargo-auditable
         shell: bash
-        run: cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            rustup target add x86_64-unknown-linux-musl
+            cargo install --locked --target x86_64-unknown-linux-musl cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+          else
+            cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+          fi
 
       - name: Install Syft for the SBOM smoke test
-        if: matrix.build == 'linux'
+        if: matrix.use_cross
         id: syft
         uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           syft-version: v${{ steps.sbom_tools.outputs.syft_version }}
-
-      - name: Pull docker image used by cross
-        if: matrix.use_cross && matrix.target_type == 'unix'
-        run: docker pull $builder_image:${{ matrix.target }}
-
-      # the base image for armv7-unknown-linux-gnueabihf is broken (ca certs invalid), use a prebuilt image for now
-      # - name: Build docker image used by cross
-      #   if: matrix.os == 'ubuntu-24.04' && matrix.target_type == 'unix'
-      #   run: docker build build_files --cache-from $builder_image:${{ matrix.target }} --file build_files/Dockerfile-${{ matrix.target }} --tag $builder_image:${{ matrix.target }}
 
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -151,18 +142,13 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
-            image_args=()
-            if [ "${{ matrix.target_type }}" = "unix" ]; then
-              image_args=(--image "$builder_image:${{ matrix.target }}")
-            fi
-            python3 scripts/build-with-runtime-evidence.py \
-              --target "${{ matrix.target }}" --cross "${image_args[@]}"
+            python3 scripts/build-with-runtime-evidence.py --target "${{ matrix.target }}" --cross
           else
             python3 scripts/build-with-runtime-evidence.py --target "${{ matrix.target }}"
           fi
 
       - name: Test release SBOM generation and CycloneDX schema
-        if: matrix.build == 'linux'
+        if: matrix.use_cross
         shell: bash
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
@@ -175,8 +161,9 @@ jobs:
             /tmp/psonoci-ci.tar.gz \
             /tmp/psonoci-ci.cdx.json \
             --commit "${{ github.sha }}"
-          docker run --rm \
-            -v /tmp:/work \
+          python3 scripts/sbom.py verify-release --input /tmp/psonoci-ci.cdx.json --artifact /tmp/psonoci-ci.tar.gz
+          docker run --rm --network none \
+            -v /tmp/psonoci-ci.cdx.json:/work/psonoci-ci.cdx.json:ro \
             cyclonedx/cyclonedx-cli:0.33.1@sha256:252c2e26f468c25fea1e63ecde1bc3198ad6e9dbb57f5ed3236bddcb2281b3a7 \
             validate --input-file /work/psonoci-ci.cdx.json --input-version v1_6 --fail-on-errors
 

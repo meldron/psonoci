@@ -80,7 +80,6 @@ jobs:
       attestations: write
     runs-on: ${{ matrix.os }}
     env:
-      builder_image: meldron/psonoci_builder
       RELEASE_VERSION: ${{ github.ref_name }}
     strategy:
       fail-fast: false
@@ -138,10 +137,11 @@ jobs:
         shell: bash
         run: |
           . sbom/tool-versions.env
-          echo "CARGO_AUDITABLE_VERSION=$CARGO_AUDITABLE_VERSION" >> "$GITHUB_ENV"
-          echo "SYFT_VERSION=$SYFT_VERSION" >> "$GITHUB_ENV"
-          echo "CROSS_VERSION=$CROSS_VERSION" >> "$GITHUB_ENV"
-          echo "GRYPE_VERSION=$GRYPE_VERSION" >> "$GITHUB_ENV"
+          {
+            echo "CARGO_AUDITABLE_VERSION=$CARGO_AUDITABLE_VERSION"
+            echo "SYFT_VERSION=$SYFT_VERSION"
+            echo "GRYPE_VERSION=$GRYPE_VERSION"
+          } >> "$GITHUB_ENV"
           echo "syft_version=$SYFT_VERSION" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -154,15 +154,15 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install cross
-        if: matrix.use_cross
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
-        with:
-          tool: cross@${{ env.CROSS_VERSION }}
-
       - name: Install cargo-auditable
         shell: bash
-        run: cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            rustup target add x86_64-unknown-linux-musl
+            cargo install --locked --target x86_64-unknown-linux-musl cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+          else
+            cargo install --locked cargo-auditable --version "$CARGO_AUDITABLE_VERSION"
+          fi
 
       - name: Install Syft
         id: syft
@@ -170,21 +170,11 @@ jobs:
         with:
           syft-version: v${{ steps.sbom_tools.outputs.syft_version }}
 
-      - name: Pull docker image used by cross
-        if: matrix.use_cross && matrix.target_type == 'unix'
-        run: docker pull $builder_image:${{ matrix.target }}
-
-      # - name: Build docker image used by cross
-      #   if: matrix.target != 'x86_64-pc-windows-gnu'
-      #   run: docker build build_files --cache-from $builder_image:${{ matrix.target }} --file build_files/Dockerfile-${{ matrix.target }} --tag $builder_image:${{ matrix.target }}
-
       - name: build release binary
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
-            python3 scripts/build-with-runtime-evidence.py \
-              --target "${{ matrix.target }}" --cross \
-              --image "$builder_image:${{ matrix.target }}"
+            python3 scripts/build-with-runtime-evidence.py --target "${{ matrix.target }}" --cross
           else
             python3 scripts/build-with-runtime-evidence.py --target "${{ matrix.target }}"
           fi
@@ -242,14 +232,14 @@ jobs:
             cp "target/${{ matrix.target }}/release/psonoci.exe" "$staging/"
             7z a "$staging.zip" "$staging"
             gpg --armor --detach-sig -u psonoci@dfjk.eu "$staging.zip"
-            echo "ASSET=$staging.zip" >> $GITHUB_ENV
-            echo "ASSET_SIG=$staging.zip.asc" >> $GITHUB_ENV
+            echo "ASSET=$staging.zip" >> "$GITHUB_ENV"
+            echo "ASSET_SIG=$staging.zip.asc" >> "$GITHUB_ENV"
           else
             cp "target/${{ matrix.target }}/release/psonoci" "$staging/"
             tar czf "$staging.tar.gz" "$staging"
             gpg --armor --detach-sig -u psonoci@dfjk.eu "$staging.tar.gz"
-            echo "ASSET=$staging.tar.gz" >> $GITHUB_ENV
-            echo "ASSET_SIG=$staging.tar.gz.asc" >> $GITHUB_ENV
+            echo "ASSET=$staging.tar.gz" >> "$GITHUB_ENV"
+            echo "ASSET_SIG=$staging.tar.gz.asc" >> "$GITHUB_ENV"
           fi
 
       - name: Generate release SBOM
@@ -276,8 +266,8 @@ jobs:
             --commit "$RELEASE_COMMIT" \
             "${version_args[@]}"
           gpg --armor --detach-sig -u psonoci@dfjk.eu "$sbom"
-          echo "SBOM=$sbom" >> $GITHUB_ENV
-          echo "SBOM_SIG=$sbom.asc" >> $GITHUB_ENV
+          echo "SBOM=$sbom" >> "$GITHUB_ENV"
+          echo "SBOM_SIG=$sbom.asc" >> "$GITHUB_ENV"
 
       - name: Attest archive and SBOM build provenance
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3

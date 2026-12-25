@@ -486,6 +486,16 @@ class NativeAndNormalizationTests(unittest.TestCase):
                 self.assertEqual(set(settings), {"image"})
                 self.assertRegex(settings["image"], rf"^ghcr\.io/cross-rs/{target}@sha256:[0-9a-f]{{64}}$")
 
+    def test_github_linux_builds_use_the_shared_helper(self):
+        for workflow in ("ci.yml", "release.yml"):
+            text = (ROOT / ".github" / "workflows" / workflow).read_text()
+            with self.subTest(workflow=workflow):
+                self.assertIn('python3 scripts/build-with-runtime-evidence.py --target "${{ matrix.target }}" --cross\n', text)
+                self.assertIn("cargo install --locked --target x86_64-unknown-linux-musl cargo-auditable", text)
+                self.assertNotIn("builder_image", text)
+                self.assertNotIn("CROSS_VERSION", text)
+                self.assertNotIn("--image", text)
+
     def test_github_release_inventory_covers_the_build_matrix(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
         matrix_targets = set(re.findall(r"^\s+target: (\S+)$", workflow, re.MULTILINE))
