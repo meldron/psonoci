@@ -14,7 +14,7 @@ fn cli_help_matches_saved_output() {
     use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
     let root = psonoci::opt::Command::augment_subcommands(clap::Command::new("psonoci"));
-    let dir = Path::new("help_command_output/current");
+    let dir = Path::new("tests/fixtures/help");
     let mut files: BTreeSet<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -28,7 +28,11 @@ fn cli_help_matches_saved_output() {
             args.join("_")
         };
         let path = dir.join(format!("{name}.txt"));
-        assert!(files.remove(&path), "missing help for {name}");
+        assert!(
+            files.remove(&path),
+            "missing help for {name} in {}",
+            dir.display()
+        );
 
         // Clap includes values from the environment in the help text.
         let output = Command::new(env!("CARGO_BIN_EXE_psonoci"))
@@ -47,7 +51,7 @@ fn cli_help_matches_saved_output() {
         assert_eq!(
             actual,
             fs::read_to_string(path).unwrap().trim_end(),
-            "refresh {name} with ./capture_help_output.sh"
+            "refresh {name} with scripts/capture-help-output.sh"
         );
 
         for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {

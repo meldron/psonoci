@@ -505,8 +505,8 @@ for `--tls-backend native`. Cargo builds it from the pinned submodule. See
 
 Tests run with Rust `1.99.1`, as pinned in `rust-toolchain.toml`.
 On Unix, `cargo test --test cli_parse` checks the saved help for every command.
-After a CLI change, run `cargo build --locked && ./capture_help_output.sh` and
-review `git diff -- help_command_output/current`.
+After a CLI change, run `cargo build --locked && scripts/capture-help-output.sh`
+and review `git diff -- tests/fixtures/help`.
 
 ### Linux builds with Cross
 

@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-output_dir="${1:-help_command_output/current}"
-binary="${2:-target/debug/psonoci}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+output_dir="${1:-$root/tests/fixtures/help}"
+binary="${2:-${CARGO_TARGET_DIR:-$root/target}/debug/psonoci}"
 mkdir -p "$output_dir"
 
 capture() {
