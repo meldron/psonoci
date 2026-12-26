@@ -355,7 +355,9 @@ The helper writes `psonoci.runtime.json` beside the executable after validation
 and enrichment. Raw input copies and link traces are in
 `target/<target>/release/runtime-capture/`. Generate the SBOM from the exact
 binary and its sidecar. Use `--runtime-evidence` to supply a different path
-to that sidecar.
+to that sidecar. For the four Linux release targets, the generator requires
+`builderImage` to match the target's full image reference in [Cross.toml](Cross.toml).
+Verifying an existing SBOM does not depend on the current image pins.
 
 GitLab transports the sidecar with the build artifacts. The public release
 still has four files per target because the SBOM embeds the runtime evidence.

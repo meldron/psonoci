@@ -82,6 +82,39 @@ class AwsLcTests(unittest.TestCase):
                 patch.object(sbom, 'runtime_graph', return_value=self.graph):
             return sbom.generate(self.args)
 
+    def test_linux_release_generation_requires_the_pinned_builder(self):
+        target = 'x86_64-unknown-linux-musl'
+        self.args.target = self.evidence['target'] = target
+        musl = sbom.runtime_info.identity('musl', '1.2.5', 'https://musl.libc.org/', 'MIT')
+        libc = {'path': '/rust/libc.a', 'sha512': '4' * 128}
+        musl.update(delivery='bundled', evidence=[dict(libc, method='fixture')])
+        self.evidence['components'].append(musl)
+        self.evidence['inputs'].append(libc)
+
+        repository = f'ghcr.io/cross-rs/{target}'
+        pin = repository + '@sha256:' + 'a' * 64
+        root = self.args.manifest_path.parent
+        with patch('cross_toolchain.ROOT', root):
+            config = root / 'Cross.toml'
+            config.write_text(f'[target.{target}]\nimage = "{pin}"\n')
+            for image in (None, 'native', repository + ':edge', repository + '@sha256:' + 'b' * 64):
+                if image is None:
+                    self.evidence.pop('builderImage', None)
+                else:
+                    self.evidence['builderImage'] = image
+                with self.subTest(image=image), self.assertRaisesRegex(sbom.SbomError, 'builderImage'):
+                    self.generate()
+
+            self.evidence['builderImage'] = pin
+            doc = self.generate()
+            config.write_text(f'[target.{target}]\nimage = "{repository}:edge"\n')
+            with self.assertRaisesRegex(sbom.SbomError, 'invalid Cross.toml'):
+                self.generate()
+
+            # A later pin update must not invalidate previously generated SBOMs.
+            config.unlink()
+            sbom.verify_release(doc, self.args.artifact)
+
     def test_native_version_source_license_and_dependency(self):
         doc = self.generate()
         sbom.verify_release(doc, self.args.artifact)

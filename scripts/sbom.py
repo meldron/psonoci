@@ -32,7 +32,7 @@ import runtime_evidence as runtime_info  # noqa: E402
 
 
 TOOL_NAME = "psonoci-sbom-adapter"
-TOOL_VERSION = "3.4.0"
+TOOL_VERSION = "3.4.1"
 CDX_SCHEMA = "https://cyclonedx.org/schema/bom-1.6.schema.json"
 BSI_TAXONOMY_VERSION = "0.1.2"
 BSI_TR_VERSION = "2.1.0"
@@ -460,6 +460,9 @@ def merge_runtime_components(components, runtime_components):
 
 
 def _generate(args: argparse.Namespace) -> dict[str, Any]:
+    # Only generation depends on the checkout's current Linux builder pins.
+    import cross_toolchain
+
     paths = [args.manifest_path, args.binary, args.artifact, args.syft_input, args.overrides]
     if missing := [str(path) for path in paths if not path.is_file()]:
         raise SbomError(f"missing inputs: {', '.join(missing)}")
@@ -472,6 +475,13 @@ def _generate(args: argparse.Namespace) -> dict[str, Any]:
     evidence_path = args.runtime_evidence or args.binary.with_name("psonoci.runtime.json")
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     runtime_info.validate_evidence(evidence, sha512(args.binary), args.target, runtime_info.imports(args.binary.read_bytes()))
+    if args.target in cross_toolchain.LINUX_TARGETS:
+        try:
+            image = cross_toolchain.pinned_image(args.target)
+        except RuntimeError as error:
+            raise SbomError(f"invalid Cross.toml: {error}") from error
+        if evidence.get("builderImage") != image:
+            raise SbomError(f"runtime evidence builderImage for {args.target} must match {image} in Cross.toml")
     pins = runtime_info.pinned_tools()
     if args.cargo_auditable_version != pins['CARGO_AUDITABLE_VERSION'] or evidence.get('cargoAuditableVersion') != args.cargo_auditable_version:
         raise SbomError('Cargo auditable version claim must match the checked build installation record')
