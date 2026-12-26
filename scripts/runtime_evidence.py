@@ -42,6 +42,14 @@ class EvidenceError(RuntimeError):
     pass
 
 
+def pinned_rust_release() -> str:
+    path = Path(__file__).resolve().parents[1] / 'rust-toolchain.toml'
+    release = tomllib.loads(path.read_text())['toolchain']['channel']
+    if not re.fullmatch(r'\d+\.\d+\.\d+', release):
+        raise EvidenceError('Runtime evidence requires an exact Rust release in rust-toolchain.toml')
+    return release
+
+
 def native_cpe(name: str, version: str) -> str | None:
     # Reviewed NVD product names (CVE-2025-26519 and OpenSSL's NVD product).
     # Do not infer identifiers for GCC/Rust distributions or build-host DLLs.

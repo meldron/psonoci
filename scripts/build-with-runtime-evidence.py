@@ -40,7 +40,7 @@ def enrich_rust_runtime(target, evidence, environment, *, target_installed=False
         run(['rustup', 'target', 'add', target], env=environment)
     sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], cwd=ROOT,
                                       env=environment, text=True).strip()
-    catalog = ROOT / '.sbom-tools' / 'rust-runtime' / target
+    catalog = ROOT / '.sbom-tools' / 'rust-runtime' / runtime_info.pinned_rust_release() / target
     script = str(ROOT / 'scripts/enrich-rust-runtime.py')
     command = [os.fspath(Path(os.sys.executable)), script]
     common = ['--evidence', str(evidence), '--catalog', str(catalog)]

@@ -90,7 +90,19 @@ class RustRuntimeEnrichmentTests(unittest.TestCase):
         targets = set(re.findall(r'target: (\S+)' , workflow))
         self.assertEqual(targets, enrichment.SUPPORTED_TARGETS)
 
+    def test_runtime_cache_requires_an_exact_rust_release(self):
+        runtime = helper.runtime_info
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pin = root / 'rust-toolchain.toml'
+            with patch.object(runtime, '__file__', str(root / 'scripts/runtime_evidence.py')):
+                for channel in ('stable', '1.90', '../other'):
+                    pin.write_text(f'[toolchain]\nchannel = "{channel}"\n')
+                    with self.subTest(channel=channel), self.assertRaises(runtime.EvidenceError):
+                        runtime.pinned_rust_release()
+
     def test_build_helper_enriches_release_targets_and_skips_unknown_targets(self):
+        release = tomllib.loads((helper.ROOT / 'rust-toolchain.toml').read_text())['toolchain']['channel']
         for target in enrichment.SUPPORTED_TARGETS | {'unsupported-target'}:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -108,7 +120,9 @@ class RustRuntimeEnrichmentTests(unittest.TestCase):
                 if target in enrichment.SUPPORTED_TARGETS:
                     self.assertEqual(evidence.read_text(), 'enriched evidence')
                     self.assertEqual(commands[0], ['rustup', 'target', 'add', target])
-                    self.assertIn(str(root / '.sbom-tools/rust-runtime' / target), commands[1])
+                    catalog = root / '.sbom-tools/rust-runtime' / release / target
+                    self.assertIn(str(catalog), commands[1])
+                    self.assertIn(str(catalog), commands[2])
                     self.assertIn('/exact/sysroot', commands[2])
                 else:
                     self.assertEqual(evidence.read_text(), 'original evidence')

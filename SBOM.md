@@ -169,10 +169,12 @@ normal SBOM generation command consumes it without additional flags.
 Preparation downloads Rust's `library/Cargo.lock` at the captured source commit
 and verifies each selected registry archive against its locked SHA-256. Package
 versions, licenses, and repository URLs come from those verified manifests.
-Catalogs are cached under `.sbom-tools/rust-runtime/<target>/`. A verified cache
-avoids downloads, and `prepare --offline` requires all source metadata to be
-cached. `prepare --refresh` explicitly replaces corrupt/stale entries. Downloads
-are checksum-verified before atomic replacement. Enrichment is offline.
+The build helper caches each catalog under
+`.sbom-tools/rust-runtime/<rust-release>/<target>/` so toolchain upgrades
+leave earlier catalogs intact. A verified cache avoids downloads.
+`prepare --offline` requires all source metadata to be cached.
+`prepare --refresh` replaces corrupt or stale entries after checking each
+download's checksum. Enrichment is offline.
 Ambiguous package versions, changed registry archives, and mismatching toolchain
 inputs stop the build. The exact-commit HTTPS source-lock download is trusted
 build input; its recorded checksum is an integrity check, not an upstream signature.
@@ -187,13 +189,15 @@ python3 scripts/runtime_evidence.py \
   --capture target/x86_64-unknown-linux-musl/release/runtime-capture \
   --output .sbom-tools/psonoci-unenriched.runtime.json
 
+release=$(rustc -vV | sed -n 's/^release: //p')
+catalog=".sbom-tools/rust-runtime/$release/x86_64-unknown-linux-musl"
 python3 scripts/enrich-rust-runtime.py prepare \
   --evidence .sbom-tools/psonoci-unenriched.runtime.json \
-  --catalog .sbom-tools/rust-runtime/x86_64-unknown-linux-musl
+  --catalog "$catalog"
 
 python3 scripts/enrich-rust-runtime.py enrich \
   --evidence .sbom-tools/psonoci-unenriched.runtime.json \
-  --catalog .sbom-tools/rust-runtime/x86_64-unknown-linux-musl \
+  --catalog "$catalog" \
   --sysroot "$(rustc --print sysroot)" \
   --output .sbom-tools/psonoci-enriched.runtime.json
 ```

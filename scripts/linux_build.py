@@ -5,10 +5,10 @@ import os
 import shutil
 import subprocess
 import tempfile
-import tomllib
 from pathlib import Path
 
 import cross_toolchain
+from runtime_evidence import pinned_rust_release
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = 'x86_64-unknown-linux-gnu'
@@ -18,7 +18,7 @@ OPENSSL = Path('vendor/openssl-src/openssl')
 
 def prepare(target: str) -> tuple[str, str]:
     image = cross_toolchain.pinned_image(target)
-    version = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text())['toolchain']['channel']
+    version = pinned_rust_release()
     rustc = subprocess.check_output(['rustc', '-vV'], cwd=ROOT, text=True).splitlines()
     if f'host: {HOST}' not in rustc or f'release: {version}' not in rustc:
         raise RuntimeError(f'Linux evidence builds require Rust {version} on {HOST}')
