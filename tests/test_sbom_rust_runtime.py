@@ -12,7 +12,8 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
+from urllib.error import HTTPError
 
 from test_sbom import minimal_document, sbom
 
@@ -180,6 +181,36 @@ class RustRuntimeEnrichmentTests(unittest.TestCase):
                 with patch.object(enrichment, 'download', side_effect=AssertionError('unexpected network')):
                     with self.assertRaises(sbom.runtime_info.EvidenceError):
                         enrichment.prepare(evidence, catalog, offline=True)
+
+    def test_runtime_download_retries_temporary_http_errors(self):
+        url = 'https://example.test/library/Cargo.lock'
+        responses = [HTTPError(url, code, 'temporary', {}, None) for code in (503, 502)]
+        responses.append(io.BytesIO(b'lockfile'))
+        with (
+            patch('urllib.request.urlopen', side_effect=responses) as fetch,
+            patch('time.sleep') as sleep,
+            patch('sys.stderr', new_callable=io.StringIO) as log,
+        ):
+            self.assertEqual(enrichment.download(url), b'lockfile')
+            self.assertEqual(fetch.call_args_list, [call(url, timeout=60)] * 3)
+            self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+            self.assertIn('HTTP 503', log.getvalue())
+
+    def test_runtime_download_limits_retries_and_fails_immediately_on_missing_files(self):
+        url = 'https://example.test/library/Cargo.lock'
+        for code, attempts in ((504, 3), (404, 1)):
+            errors = [HTTPError(url, code, 'unavailable', {}, None) for _ in range(attempts)]
+            with (
+                self.subTest(code=code),
+                patch('urllib.request.urlopen', side_effect=errors) as fetch,
+                patch('time.sleep') as sleep,
+                patch('sys.stderr', new_callable=io.StringIO),
+            ):
+                with self.assertRaises(HTTPError) as raised:
+                    enrichment.download(url)
+                self.assertIs(raised.exception, errors[-1])
+                self.assertEqual(fetch.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
 
     def test_failed_download_cannot_poison_valid_cached_package(self):
         with tempfile.TemporaryDirectory() as directory:

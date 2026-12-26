@@ -14,10 +14,13 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
+from urllib.error import HTTPError
 
 import sbom
 import tomllib
@@ -82,8 +85,17 @@ def package_metadata(directory, package):
 
 
 def download(url):
-    with urllib.request.urlopen(url, timeout=60) as response:
-        return response.read()
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except HTTPError as error:
+            if error.code not in (502, 503, 504) or attempt == 2:
+                raise
+            error.close()
+            delay = 2 ** attempt
+            print(f'HTTP {error.code} fetching {url}. Retrying in {delay}s.', file=sys.stderr)
+            time.sleep(delay)
 
 
 def atomic_write(path: Path, data: bytes):
