@@ -16,10 +16,8 @@ chrono = { version = "0.4", features = ["serde"] }
 
 const_format = "0.2"
 hex = "0.4.3"
-lazy_static = "1.5"
 rand = "0.10.5"
 rayon = "1.11"
-rmp = "0.8"
 rmp-serde = "1.1"
 # Use rustls with aws-lc-rs (non-FIPS) on supported 64-bit targets, falling back
 # to ring on targets without pregenerated aws-lc-sys support (e.g. armv7, windows-gnu).
@@ -46,12 +44,7 @@ url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1.18", features = ["serde", "v4"] }
 # The 0.2 prerelease pins cipher 0.5.0-rc.1, conflicting with modern russh.
 crypto_secretbox = { version = "0.1.1", features = ["salsa20"] }
-# Only key parsing and SSH-agent access are used; retain RSA support without
-# enabling the unused transport compression or AWS-LC backend.
-russh = { version = "0.67.1", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption"] }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
-tokio = { version = "1.47", features = ["rt-multi-thread"] }
-futures = "0.3.31"
 pgp = "0.23.1"
 secrecy = "0.10.3"
 zeroize = "1.8.2"
@@ -59,6 +52,12 @@ crypto_box = "0.9"
 ratatui = { version = "0.30.0", features = ["scrolling-regions"] }
 crossterm = "0.29.0"
 tempfile = "3.13"
+
+[target.'cfg(unix)'.dependencies]
+# Only key parsing and SSH-agent access are used; retain RSA support without
+# enabling the unused transport compression or AWS-LC backend.
+russh = { version = "0.67.1", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption"] }
+tokio = { version = "1.47", features = ["rt-multi-thread"] }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "aarch64"), any(target_os = "linux", target_os = "macos", all(target_os = "windows", target_env = "msvc"))))'.dependencies]
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
@@ -80,6 +79,7 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 
 [dev-dependencies]
+lazy_static = "1.5"
 mockall = "0.15.0"
 insta = { version = "1.39", features = ["json"] }
 
