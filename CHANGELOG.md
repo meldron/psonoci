@@ -14,6 +14,11 @@
 - PEM files can now contain multiple certificates. Use `--tls-root-store custom-only` to trust only the supplied PEM or DER certificates. This mode requires at least one certificate and rejects disabled verification.
 - Rustls uses AWS-LC on 64-bit Linux, macOS and Windows MSVC release targets. ARMv7 and Windows GNU use ring.
 
+## Dependency updates
+
+- Updated OpenPGP signing to `pgp` 0.23.1 and random number generation to `rand` 0.10.5. The CLI now rejects an empty `--danger-password-allowed-chars` value before generating a password.
+- Updated `russh` to 0.67.1 and limited SSH agent dependencies to Unix builds.
+
 ## Build toolchain
 
 - Local builds, GitLab CI and GitHub Actions now use Rust `1.101.0`.

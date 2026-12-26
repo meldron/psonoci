@@ -1,5 +1,5 @@
-use rand::distributions::{Alphanumeric, Uniform};
-use rand::{Rng, thread_rng};
+use rand::distr::{Alphanumeric, Uniform};
+use rand::{RngExt, rng};
 use std::iter;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -11,7 +11,7 @@ pub fn create_random_password(length: usize, allowed_chars: Option<String>) -> S
 }
 
 fn create_alphanumeric_password(length: usize) -> String {
-    let mut rng = thread_rng();
+    let mut rng = rng();
 
     iter::repeat(())
         .map(|()| rng.sample(Alphanumeric))
@@ -21,10 +21,11 @@ fn create_alphanumeric_password(length: usize) -> String {
 }
 
 fn create_password_with_allowed_chars(length: usize, allowed_chars: &str) -> String {
-    let mut rng = thread_rng();
+    let mut rng = rng();
 
     let graphemes: Vec<&str> = allowed_chars.graphemes(true).collect();
-    let uniform_between = Uniform::from(0..graphemes.len());
+    let uniform_between =
+        Uniform::new(0, graphemes.len()).expect("allowed characters must not be empty");
 
     iter::repeat(())
         .map(|()| rng.sample(uniform_between))

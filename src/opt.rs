@@ -535,6 +535,7 @@ pub struct PasswordCreationSettings {
         short = 'a',
         long,
         name = "allowed_password_chars",
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
         help = "By default psono uses alphanumeric chars ([a-zA-Z0-9]) for the created passwords.\nThis option overwrites the default charset.\nIMPORTANT: Make sure to supply enough chars, otherwise the password will be insecure."
     )]
     pub danger_password_allowed_chars: Option<String>,

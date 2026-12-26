@@ -83,7 +83,7 @@ pub fn open_secret_box(
 }
 
 pub fn create_nonce_hex() -> String {
-    let mut rng = thread_rng();
+    let mut rng = rand::rng();
     let mut nonce_raw = [0u8; NONCE_LENGTH];
     rng.fill(&mut nonce_raw);
 

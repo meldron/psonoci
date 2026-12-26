@@ -14,7 +14,7 @@ use pgp::{
     composed::DetachedSignature,
     types::{KeyDetails, KeyVersion, Password, Timestamp},
 };
-use rand::thread_rng;
+use rand::rng;
 use std::fs::File;
 use std::io::{Read, Write, stdin, stdout};
 use std::path::PathBuf;
@@ -69,7 +69,7 @@ fn create_signature(
             HashAlgorithm::Sha256,
         ),
         KeyVersion::V6 => SignatureConfig::v6(
-            &mut thread_rng(),
+            &mut rng(),
             SignatureType::Binary,
             PublicKeyAlgorithm::RSA,
             HashAlgorithm::Sha256,
@@ -271,7 +271,7 @@ mod tests {
     use lazy_static::lazy_static;
     use mockall::predicate::eq;
     use pgp::composed::{KeyType, SecretKeyParamsBuilder};
-    use rand::thread_rng;
+    use rand::rng;
     use std::env;
     use std::io::{BufReader, Cursor};
     use std::sync::{LazyLock, Mutex};
@@ -495,7 +495,7 @@ Mth6hCcb7ra1le4m9EYSXDPj02tSfBEnhOhJSe9zqdpgNxeNr+Ygprcg5HYzQaBW
             .passphrase(None)
             .build()
             .expect("failed to build test key params")
-            .generate(thread_rng())
+            .generate(&mut rng())
             .expect("failed to generate test signing key")
     }
 

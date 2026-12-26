@@ -239,6 +239,16 @@ upstream build adapter. The native SBOM identity includes the captured source
 provenance and exact upstream Git commit. See
 `vendor/openssl-src/README.psonoci.md` for maintenance instructions.
 
+### RUSTSEC-2026-0620 and stable Rust
+
+`cargo audit` reports [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+for `curve25519-dalek` 4.1.3. The affected AVX-512 backend in
+[version 4.1.3](https://docs.rs/curve25519-dalek/4.1.3/curve25519_dalek/#simd-backend)
+only compiles on nightly Rust. The stable toolchain pinned in `rust-toolchain.toml`
+excludes that code even on CPUs that support AVX-512. The upstream fix starts
+at 5.1.0, but `crypto_box` 0.9.1 requires the 4.x series. Recheck this assessment
+when changing the toolchain or either dependency.
+
 ### AWS-LC provenance
 
 The adapter follows the target's runtime graph and the captured linker inputs.

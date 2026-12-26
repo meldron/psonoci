@@ -1107,6 +1107,26 @@ fn parse_run() {
 }
 
 #[test]
+fn env_vars_rejects_empty_password_alphabet() {
+    for command in ["get-or-create", "update-or-create"] {
+        let error = parse_opt_error([
+            "psonoci",
+            "env-vars",
+            command,
+            "11111111-1111-1111-1111-111111111111",
+            "MY_VAR",
+            "--danger-password-allowed-chars=",
+        ]);
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        assert!(
+            error
+                .to_string()
+                .contains("--danger-password-allowed-chars")
+        );
+    }
+}
+
+#[test]
 fn parse_env_vars_get_or_create() {
     let args = [
         "psonoci",
