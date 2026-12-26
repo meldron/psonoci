@@ -488,14 +488,18 @@ cd psono-ci
 
 ### Rust native
 
-With Rust installed, initialize the pinned OpenSSL source and build:
+With Rust installed, build the executable for your platform.
 
 ```sh
+# Linux targets only
 git submodule update --init --depth 1 vendor/openssl-src/openssl
+
+# All platforms
 cargo build --release
 ```
 
-Linux uses a vendored OpenSSL 3.5 LTS release. See
+Rustls is the default TLS backend. Linux binaries also bundle OpenSSL 3.5 LTS
+for `--tls-backend native`. Cargo builds it from the pinned submodule. See
 [the source override notes](vendor/openssl-src/README.psonoci.md) for its pins and
 [SBOM.md](SBOM.md) for builds with release evidence.
 
@@ -540,6 +544,14 @@ For a release binary with embedded dependency data, linker evidence and an
 SBOM, follow [Generate locally](SBOM.md#generate-locally). See
 [Updating the Linux images](SBOM.md#updating-the-linux-images) for the
 compiler checks and digest refresh procedure.
+
+### Windows GNU builds with Cross
+
+On x86_64 Linux with Cross and Docker installed, run
+`cross build --locked --release --target x86_64-pc-windows-gnu`.
+The pinned upstream image produces `target/x86_64-pc-windows-gnu/release/psonoci.exe`.
+GitLab and GitHub build releases on Windows runners to capture native DLL
+versions and embed dependency data.
 
 ### Psono compatibility tests
 

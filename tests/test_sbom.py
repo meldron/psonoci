@@ -455,35 +455,26 @@ class NativeAndNormalizationTests(unittest.TestCase):
             sbom.evidence_serial("commit", "target", "different-hash", "timestamp"),
         )
 
-    def test_windows_gnu_cross_auditable_pin_matches_tool_versions(self):
-        versions = dict(
-            line.split("=", 1)
-            for line in (ROOT / "sbom" / "tool-versions.env")
-            .read_text(encoding="utf-8")
-            .splitlines()
-            if line and not line.startswith("#")
-        )
-        config = tomllib.loads((ROOT / "Cross.toml").read_text())
-        commands = "\n".join(config["target"]["x86_64-pc-windows-gnu"]["pre-build"])
-        pins = set(re.findall(r'auditable_version="([^"]+)"', commands))
-        self.assertEqual(pins, {versions["CARGO_AUDITABLE_VERSION"]})
-        self.assertNotIn("${CARGO_AUDITABLE_VERSION", commands)
-
-    def test_linux_build_matrices_share_unmodified_pinned_cross_images(self):
+    def test_local_cross_builds_use_unmodified_pinned_upstream_images(self):
         config = tomllib.loads((ROOT / "Cross.toml").read_text())
         linux = {t for t in sbom.runtime_info.RUST_RUNTIME_TARGETS if "-linux-" in t}
-        self.assertEqual({t for t in config["target"] if "-linux-" in t}, linux)
+        self.assertEqual(set(config["target"]), linux | {"x86_64-pc-windows-gnu"})
+        for target, settings in config["target"].items():
+            with self.subTest(target=target):
+                self.assertEqual(set(settings), {"image"})
+                self.assertRegex(settings["image"], rf"^ghcr\.io/cross-rs/{target}@sha256:[0-9a-f]{{64}}$")
+
+    def test_ci_uses_cross_for_linux_and_native_runners_for_windows_gnu(self):
+        linux = {t for t in sbom.runtime_info.RUST_RUNTIME_TARGETS if "-linux-" in t}
         gitlab = (ROOT / ".gitlab-ci.yml").read_text()
         self.assertCountEqual(re.findall(r"^\s+BUILD_ENV: (\S+-linux-\S+)$", gitlab, re.MULTILINE), linux)
+        self.assertIn("build-x86_64-pc-windows-gnu:\n  extends: .build-native-windows", gitlab)
         for workflow in ("ci.yml", "release.yml"):
             text = (ROOT / ".github" / "workflows" / workflow).read_text()
             targets = re.findall(r"target: (\S+)\n\s+target_type: \S+\n\s+use_cross: true", text)
             self.assertCountEqual(targets, linux)
-        for target in linux:
-            with self.subTest(target=target):
-                settings = config["target"][target]
-                self.assertEqual(set(settings), {"image"})
-                self.assertRegex(settings["image"], rf"^ghcr\.io/cross-rs/{target}@sha256:[0-9a-f]{{64}}$")
+            self.assertRegex(text, r"os: windows-\S+\s+target: x86_64-pc-windows-gnu\s+"
+                                   r"target_type: windows\s+use_cross: false")
 
     def test_github_linux_builds_use_the_shared_helper(self):
         for workflow in ("ci.yml", "release.yml"):
