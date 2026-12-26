@@ -2349,18 +2349,11 @@ pub fn api_key_get_secrets_filtered(
 mod tests {
     use std::str::FromStr;
 
-    use lazy_static::lazy_static;
-
     use super::*;
     use crate::config::PsonoSettings;
 
     static BAD_SSL_UNTRUSTED_ROOT_URL: &str = "https://untrusted-root.badssl.com/";
     static BAD_SSL_EXPIRED_URL: &str = "https://expired.badssl.com/";
-
-    lazy_static! {
-        static ref BAD_SSL_UNTRUSTED_CA_PEM_CERT_PATHS: Vec<&'static str> =
-            vec!["test_files", "untrusted-root.badssl.com_ca.pem"];
-    }
 
     pub fn debug_psono_settings() -> PsonoSettings {
         PsonoSettings {
@@ -2386,14 +2379,9 @@ mod tests {
         }
     }
 
-    pub fn get_bad_ssl_cert_path() -> PathBuf {
-        let mut cert_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-
-        BAD_SSL_UNTRUSTED_CA_PEM_CERT_PATHS
-            .iter()
-            .for_each(|p| cert_path.push(*p));
-
-        cert_path
+    fn get_bad_ssl_cert_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/untrusted-root.badssl.com_ca.pem")
     }
 
     fn debug_identity_secret() -> Secret {
