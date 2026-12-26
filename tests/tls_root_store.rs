@@ -201,6 +201,8 @@ fn custom_only_rejects_system_trusted_ca_for_rustls_and_native() {
         .expect_err("native custom-only should reject system-trusted CA outside supplied roots");
     assert_cert_verification_error(&native_err, "native custom-only");
 
-    // Ensure both rejections actually reached the TLS handshake against the local server.
-    assert_eq!(server.failed_handshakes.load(Ordering::Relaxed), 2);
+    // The client can return before the server records the final TLS rejection.
+    let failed_handshakes = Arc::clone(&server.failed_handshakes);
+    drop(server); // Joins the server thread.
+    assert_eq!(failed_handshakes.load(Ordering::Relaxed), 2);
 }
