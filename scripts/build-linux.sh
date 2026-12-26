@@ -6,9 +6,12 @@ export PATH="/rust/bin:$PATH"
 rustc -vV
 cargo --version
 cargo auditable rustc --locked --offline --release --timings --bin psonoci \
+    --message-format=json-render-diagnostics \
     --config 'source.crates-io.replace-with="vendored-sources"' \
     --config 'source.vendored-sources.directory="/crates"' \
-    --target "$target" --target-dir /work/target -- -C linker=/rust/bin/sbom-linker
+    --target "$target" --target-dir /work/target -- -C linker=/rust/bin/sbom-linker \
+    > /work/cargo.jsonl
+mv /work/cargo.jsonl "target/$target/release/runtime-capture/cargo.jsonl"
 
 binary="target/$target/release/psonoci"
 readelf -SW "$binary" | grep -E '[[:space:]]\.dep-v0[[:space:]]'

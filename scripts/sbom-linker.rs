@@ -175,13 +175,9 @@ fn capture() -> Result<i32, Box<dyn std::error::Error>> {
         })
         .ok_or("link command has no output file")?;
     let output = PathBuf::from(output);
-    let release = output.parent().ok_or("output has no directory")?;
-    let release = if release.file_name().is_some_and(|n| n == "deps") {
-        release.parent().unwrap()
-    } else {
-        release
-    };
-    let directory = release.join("runtime-capture");
+    // The linker's output is an intermediate Cargo artifact. Its location
+    // can change independently of the final executable's release directory.
+    let directory = Path::new(env!("PSONOCI_SBOM_RELEASE_DIR")).join("runtime-capture");
     // A failed or cached build must never reuse evidence from a previous link.
     if directory.exists() {
         fs::remove_dir_all(&directory)?;

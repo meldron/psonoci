@@ -356,9 +356,14 @@ after initializing the OpenSSL submodule.
 ### Archive and generate the SBOM
 
 The helper writes `psonoci.runtime.json` beside the executable after validation
-and enrichment. Raw input copies and link traces are in
-`target/<target>/release/runtime-capture/`. Generate the SBOM from the exact
-binary and its sidecar. Use `--runtime-evidence` to supply a different path
+and enrichment. It directs the linker to save raw inputs and traces under
+`target/<target>/release/runtime-capture/`. The collector matches linked Rust
+archives against Cargo's `compiler-artifact` messages in `cargo.jsonl` there.
+This keeps evidence generation independent of Cargo's intermediate directory
+layout, which changed in Rust 1.101.0.
+
+Generate the SBOM from the exact binary and its sidecar.
+Use `--runtime-evidence` to supply a different path
 to that sidecar. For the four Linux release targets, the generator requires
 `builderImage` to match the target's full image reference in [Cross.toml](Cross.toml).
 Verifying an existing SBOM does not depend on the current image pins.

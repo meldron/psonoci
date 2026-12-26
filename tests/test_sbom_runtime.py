@@ -208,6 +208,32 @@ class EvidencePolicyTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_only_linked_cargo_artifacts_are_accepted_across_build_layouts(self):
+        for path in ('/target/release/deps/libdemo-abcd.rlib',
+                     r'D:\repo\target\release\build\demo\abcd\out\libdemo-abcd.rlib'):
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                target = 'x86_64-unknown-linux-gnu'
+                self.capture(root, elf(), target, path, b'linked cargo archive')
+                report = root / 'cargo.jsonl'
+                artifact = {'reason': 'compiler-artifact', 'filenames': [runtime.normalized_path(path)]}
+                finished = {'reason': 'build-finished', 'success': True}
+                report.write_text(json.dumps(artifact) + '\n' + json.dumps(finished))
+                result = runtime.collect(root / 'binary', target, root, root / 'providers.json')
+                self.assertEqual(result['cargoInputHashes'], [runtime.digest(root / 'native.lib')])
+                artifact['filenames'] = ['/other/libdemo-abcd.rlib']
+                report.write_text(json.dumps(artifact) + '\n' + json.dumps(finished))
+                with self.assertRaisesRegex(runtime.EvidenceError, 'unresolved native'):
+                    runtime.collect(root / 'binary', target, root, root / 'providers.json')
+
+    def test_incomplete_cargo_report_cannot_fall_back_to_path_matching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = {'reason': 'compiler-artifact', 'filenames': ['/release/deps/libdemo-abcd.rlib']}
+            (root / 'cargo.jsonl').write_text(json.dumps(artifact))
+            with self.assertRaisesRegex(runtime.EvidenceError, 'incomplete Cargo artifact report'):
+                runtime.cargo_rlib_paths(root)
+
     def test_glibc_linker_alias_maps_to_actual_soname(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

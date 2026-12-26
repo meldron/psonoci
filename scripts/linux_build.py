@@ -16,6 +16,10 @@ STATIC_HOST = 'x86_64-unknown-linux-musl'
 OPENSSL = Path('vendor/openssl-src/openssl')
 
 
+def container_release(target: str) -> str:
+    return f'/work/target/{target}/release'
+
+
 def prepare(target: str) -> tuple[str, str]:
     image = cross_toolchain.pinned_image(target)
     version = pinned_rust_release()
@@ -115,7 +119,7 @@ def build(target: str, image: str, recorder: Path, auditable: Path, environment:
         release = ROOT / 'target' / target / 'release'
         release.mkdir(parents=True, exist_ok=True)
         for name in ('psonoci', 'runtime-capture'):
-            subprocess.run(['docker', 'cp', f'{container}:/work/target/{target}/release/{name}',
+            subprocess.run(['docker', 'cp', f'{container}:{container_release(target)}/{name}',
                             str(release)], check=True)
         timings = ROOT / 'target/cargo-timings'
         timings.mkdir(exist_ok=True)

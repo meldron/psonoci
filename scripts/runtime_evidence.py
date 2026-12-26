@@ -146,6 +146,28 @@ def normalized_path(value: str) -> str:
     return posixpath.normpath(value.replace('\\', '/'))
 
 
+def cargo_rlib_paths(directory: Path) -> set[str] | None:
+    """Read Cargo's actual archive filenames independent of its build layout."""
+    messages = directory / 'cargo.jsonl'
+    if not messages.exists():
+        return None  # Older captures only recorded the linker's input paths.
+    archives = set()
+    finished = False
+    with messages.open(encoding='utf-8') as stream:
+        for line in stream:
+            if not line.startswith('{'):
+                continue
+            message = json.loads(line)
+            if message.get('reason') == 'compiler-artifact':
+                archives.update(normalized_path(path) for path in message['filenames']
+                                if path.endswith('.rlib'))
+            elif message.get('reason') == 'build-finished':
+                finished = message.get('success') is True
+    if not finished or not archives:
+        raise EvidenceError('incomplete Cargo artifact report')
+    return archives
+
+
 def root_object_input(entry: dict, capture: dict, sha: str) -> dict | None:
     role = entry.get('role')
     if role not in ('root-rust-object', 'rustc-symbol-object', 'auditable-metadata-object'):
@@ -629,6 +651,7 @@ def collect(binary: Path, target: str, directory: Path, provider_path: Path) -> 
     registry = providers.get('bySha512', {})
     components = {}
     inputs = []
+    cargo_paths = cargo_rlib_paths(directory)
     cargo_hashes = []
     cargo_native = []
     aws_lc = None
@@ -701,7 +724,8 @@ def collect(binary: Path, target: str, directory: Path, provider_path: Path) -> 
             component['source'] = f'https://github.com/rust-lang/rust/tree/{commit[1]}/library'
             proof['method'] = 'linked Rust sysroot runtime input; captured rustc release and source commit'
             register(component, proof)
-        elif name.endswith('.rlib') and '/release/deps/' in path:
+        elif name.endswith('.rlib') and (
+                path in cargo_paths if cargo_paths is not None else '/release/deps/' in path):
             cargo_hashes.append(sha)
             if AWS_LC_ARCHIVE.fullmatch(name):
                 if aws_lc is not None:

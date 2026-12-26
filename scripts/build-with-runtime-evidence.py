@@ -125,14 +125,16 @@ def main():
     tools = ROOT / '.sbom-tools' / args.target
     tools.mkdir(parents=True, exist_ok=True)
     wrapper = tools / ('sbom-linker.exe' if os.name == 'nt' else 'sbom-linker')
+    release = ROOT / 'target' / args.target / 'release'
+    link_release = linux_build.container_release(args.target) if args.cross else str(release)
     compile_env = environment | {'PSONOCI_SBOM_TARGET': args.target, 'PSONOCI_SBOM_LINKER': linker,
+                                 'PSONOCI_SBOM_RELEASE_DIR': link_release,
                                  'PSONOCI_SBOM_IMAGE': image, 'PSONOCI_CARGO_AUDITABLE_VERSION': auditable_version,
                                  'PSONOCI_OPENSSL_SOURCE': json.dumps(openssl_source, sort_keys=True)}
     command = ['rustc', '--edition=2024', str(ROOT / 'scripts/sbom-linker.rs'), '-o', str(wrapper)]
     if args.cross:
         command += ['--target', linux_build.STATIC_HOST]
     run(command, env=compile_env)
-    release = ROOT / 'target' / args.target / 'release'
     capture = release / 'runtime-capture'
     evidence = release / 'psonoci.runtime.json'
     if capture.exists():
@@ -145,8 +147,11 @@ def main():
     else:
         # Always relink: Cargo freshness does not know that capture files were removed.
         run(['cargo', 'clean', '--package', 'psonoci', '--target', args.target, '--release', '--target-dir', str(ROOT / 'target')], env=environment)
-        run(['cargo', 'auditable', 'rustc', '--locked', '--release', '--timings', '--bin', 'psonoci', '--target', args.target, '--target-dir', str(ROOT / 'target'),
-             '--', '-C', f'linker={wrapper}'], env=environment)
+        build = run(['cargo', 'auditable', 'rustc', '--locked', '--release', '--timings',
+                     '--message-format=json-render-diagnostics', '--bin', 'psonoci',
+                     '--target', args.target, '--target-dir', str(ROOT / 'target'),
+                     '--', '-C', f'linker={wrapper}'], env=environment, stdout=subprocess.PIPE)
+        (capture / 'cargo.jsonl').write_bytes(build.stdout)
     # Only expose the release sidecar once collection and enrichment succeed.
     pending = capture / evidence.name
     run([os.fspath(Path(os.sys.executable)), str(ROOT / 'scripts/runtime_evidence.py'),
