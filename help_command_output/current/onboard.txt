@@ -1,0 +1,21 @@
+Bootstraps a psonoci config via device authentication
+
+Usage: psonoci onboard [OPTIONS] <--path <PATH>|--stdout>
+
+Options:
+  -p, --path <PATH>
+          Write the generated config to this file
+      --stdout
+          Print the generated config to standard output
+      --plain
+          Use the plain text prompt instead of the interactive selector
+      --format <FORMAT>
+          Output format for --path or --stdout [default: toml] [possible values: toml, packed]
+      --polling-timeout <POLLING_TIMEOUT>
+          Maximum time to wait for device approval, in seconds [default: 60]
+      --polling-interval <POLLING_INTERVAL>
+          Seconds between device approval polling requests [default: 3]
+  -o, --overwrite
+          Overwrite the output file if it already exists
+  -h, --help
+          Print help

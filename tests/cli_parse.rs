@@ -6,6 +6,59 @@ use psonoci::opt::Opt;
 
 static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
+// The saved Unix help includes SSH commands, which are absent on Windows.
+#[cfg(unix)]
+#[test]
+fn cli_help_matches_saved_output() {
+    use clap::Subcommand;
+    use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+    let root = psonoci::opt::Command::augment_subcommands(clap::Command::new("psonoci"));
+    let dir = Path::new("help_command_output/current");
+    let mut files: BTreeSet<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .collect();
+    let mut commands = vec![(&root, Vec::<&str>::new())];
+    while let Some((command, args)) = commands.pop() {
+        let name = if args.is_empty() {
+            "main".to_owned()
+        } else {
+            args.join("_")
+        };
+        let path = dir.join(format!("{name}.txt"));
+        assert!(files.remove(&path), "missing help for {name}");
+
+        // Clap includes values from the environment in the help text.
+        let output = Command::new(env!("CARGO_BIN_EXE_psonoci"))
+            .env_clear()
+            .args(&args)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "failed to get help for {name}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        let actual = help
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            actual,
+            fs::read_to_string(path).unwrap().trim_end(),
+            "refresh {name} with ./capture_help_output.sh"
+        );
+
+        for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+            let mut child = args.clone();
+            child.push(sub.get_name());
+            commands.push((sub, child));
+        }
+    }
+    assert!(files.is_empty(), "obsolete help files: {files:?}");
+}
+
 fn with_cleared_env<T>(f: impl FnOnce() -> T) -> T {
     let _guard = ENV_LOCK.lock().expect("env lock poisoned");
 
