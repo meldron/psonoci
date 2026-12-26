@@ -168,35 +168,6 @@ pem_root_certificate_path = "/etc/psonoci/internal-ca.pem"
 Existing v1 files and packed configs remain readable. Saving or packing a
 config with either new TLS selector emits v2, which older clients reject.
 
-## Prereleases
-
-Pushing the same prerelease tag to both remotes creates downloadable
-prereleases from the same source commit. Supported tags are `vX.Y.Z-alpha.N`,
-`vX.Y.Z-beta.N` and `vX.Y.Z-rc.N`; the Cargo package version must match the tag
-without its leading `v`.
-
-Find downloads on the [GitLab releases page](https://gitlab.com/esaqa/psono/psono-ci/-/releases)
-or the secondary [GitHub releases page](https://github.com/meldron/psonoci/releases).
-Each target includes an archive, a CycloneDX SBOM and detached GPG signatures.
-GitLab hosts prerelease files in its Package Registry, so release links survive
-CI artifact expiration. GitHub hosts its files in release Assets and marks the
-release as a prerelease without replacing its latest stable release.
-GitLab uses “Prerelease” in the release name because it has no equivalent flag;
-its generic latest-release permalink can select a prerelease. Use explicit
-stable tags when downloading stable builds.
-
-Prereleases never upload to `get.psono.com` or update its latest binaries.
-Only stable `vX.Y.Z` tags enable those GitLab production jobs. GitLab prerelease
-tags must be protected (covered by `v*`) to access signing credentials; production
-upload credentials must remain scoped to the `release-production` environment.
-
-## Software bill of materials
-
-Since 0.7.0, release archives have a target-specific CycloneDX 1.6 SBOM and detached GPG
-signature next to the release archive. The same generator and policy checks are
-used by GitLab CI and the secondary GitHub Actions builds. See [SBOM.md](SBOM.md)
-for the generation model, verification commands, and declared delivery boundary.
-
 ## Onboard
 
 Since version `0.6.0` `psonoci` provides an `onboard` command to create a config interactively from a Psono account without manually copying the API key id and secret key.
@@ -638,6 +609,35 @@ Download `psonoci` binary, make executable (`chmod +x psonoci`), and place into 
 Use the [primary GitLab releases](https://gitlab.com/esaqa/psono/psono-ci/-/releases)
 to find the versioned archives, SBOMs and signatures on `get.psono.com`.
 See [SBOM.md](SBOM.md) for verification instructions.
+
+## Prereleases
+
+Pushing the same prerelease tag to both remotes creates downloadable
+prereleases from the same source commit. Supported tags are `vX.Y.Z-alpha.N`,
+`vX.Y.Z-beta.N` and `vX.Y.Z-rc.N`; the Cargo package version must match the tag
+without its leading `v`.
+
+Find downloads on the [GitLab releases page](https://gitlab.com/esaqa/psono/psono-ci/-/releases)
+or the secondary [GitHub releases page](https://github.com/meldron/psonoci/releases).
+Each target includes an archive, a CycloneDX SBOM and detached GPG signatures.
+GitLab hosts prerelease files in its Package Registry, so release links survive
+CI artifact expiration. GitHub hosts its files in release Assets and marks the
+release as a prerelease without replacing its latest stable release.
+GitLab uses “Prerelease” in the release name because it has no equivalent flag;
+its generic latest-release permalink can select a prerelease. Use explicit
+stable tags when downloading stable builds.
+
+Prereleases never upload to `get.psono.com` or update its latest binaries.
+Only stable `vX.Y.Z` tags enable those GitLab production jobs. GitLab prerelease
+tags must be protected (covered by `v*`) to access signing credentials; production
+upload credentials must remain scoped to the `release-production` environment.
+
+## Software bill of materials
+
+Since 0.7.0, release archives have a target-specific CycloneDX 1.6 SBOM and detached GPG
+signature next to the release archive. The same generator and policy checks are
+used by GitLab CI and the secondary GitHub Actions builds. See [SBOM.md](SBOM.md)
+for the generation model, verification commands, and declared delivery boundary.
 
 ## License
 
