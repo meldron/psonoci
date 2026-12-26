@@ -152,6 +152,8 @@ def main():
                      '--target', args.target, '--target-dir', str(ROOT / 'target'),
                      '--', '-C', f'linker={wrapper}'], env=environment, stdout=subprocess.PIPE)
         (capture / 'cargo.jsonl').write_bytes(build.stdout)
+        if 'windows' in args.target:
+            runtime_info.require_windows_audit_section(binary.read_bytes())
     # Only expose the release sidecar once collection and enrichment succeed.
     pending = capture / evidence.name
     run([os.fspath(Path(os.sys.executable)), str(ROOT / 'scripts/runtime_evidence.py'),

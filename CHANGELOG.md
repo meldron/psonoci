@@ -24,6 +24,7 @@
 
 ## Release SBOM
 
+- Updated `cargo-auditable` to 0.7.8 to preserve embedded dependency data on Windows with Rust 1.101.0 and fix the macOS linker warning. Windows builds now check for the `.dep-v0` section before uploading the executable.
 - CycloneDX SBOMs now list AWS-LC separately on targets that link it. The entry records the native version, source commit, license, checksums and dependency from `aws-lc-sys`. Release checks reject mismatches between the linked archive, the locked registry package and the SBOM.
 
 # v0.7.0 (`2026-11-08`)

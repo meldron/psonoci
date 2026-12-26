@@ -364,6 +364,33 @@ def elf_soname(data: bytes) -> str | None:
     return elf_runtime(data)[1] if data[:4] == b'\x7fELF' else None
 
 
+def pe_layout(data: bytes) -> tuple[int, list[tuple[bytes, int, int, int, int]]]:
+    """Return the PE data directory offset and section headers."""
+    pe = struct.unpack_from('<I', data, 60)[0]
+    if data[:2] != b'MZ' or data[pe:pe + 4] != b'PE\0\0':
+        raise EvidenceError('invalid PE signature')
+    count = struct.unpack_from('<H', data, pe + 6)[0]
+    optional_size = struct.unpack_from('<H', data, pe + 20)[0]
+    optional = pe + 24
+    magic = struct.unpack_from('<H', data, optional)[0]
+    if magic not in (0x10b, 0x20b):
+        raise EvidenceError('unsupported PE optional header')
+    directories = optional + (112 if magic == 0x20b else 96)
+    table = optional + optional_size
+    return directories, [struct.unpack_from('<8sIIII', data, table + i * 40) for i in range(count)]
+
+
+def require_windows_audit_section(data: bytes) -> None:
+    """Catch silent cargo-auditable omissions before publishing build artifacts."""
+    _, sections = pe_layout(data)
+    audit = [section for section in sections if section[0] == b'.dep-v0\0']
+    if len(audit) != 1:
+        raise EvidenceError('expected one cargo-auditable .dep-v0 section in the Windows executable')
+    _, size, _, raw_size, offset = audit[0]
+    if not (0 < size <= raw_size and offset > 0 and offset + raw_size <= len(data)):
+        raise EvidenceError('empty or truncated cargo-auditable .dep-v0 section')
+
+
 def imports(data: bytes) -> list[dict]:
     """Read ELF DT_NEEDED, Mach-O load commands, and PE normal/delay imports."""
     result = []
@@ -386,25 +413,11 @@ def imports(data: bytes) -> list[dict]:
                                'compatibilityVersion': f'{compatibility >> 16}.{(compatibility >> 8) & 255}.{compatibility & 255}'})
             offset += size
     elif data[:2] == b'MZ':
-        pe = struct.unpack_from('<I', data, 60)[0]
-        if data[pe:pe + 4] != b'PE\0\0':
-            raise EvidenceError('invalid PE signature')
-        count = struct.unpack_from('<H', data, pe + 6)[0]
-        optional_size = struct.unpack_from('<H', data, pe + 20)[0]
-        optional = pe + 24
-        magic = struct.unpack_from('<H', data, optional)[0]
-        if magic not in (0x10b, 0x20b):
-            raise EvidenceError('unsupported PE optional header')
-        directories = optional + (112 if magic == 0x20b else 96)
-        sections = []
-        for i in range(count):
-            start = optional + optional_size + i * 40
-            virtual_size, address, raw_size, raw = struct.unpack_from('<IIII', data, start + 8)
-            sections.append((address, max(virtual_size, raw_size), raw))
+        directories, sections = pe_layout(data)
 
         def rva(address):
-            for start, size, raw in sections:
-                if start <= address < start + size:
+            for _, size, start, raw_size, raw in sections:
+                if start <= address < start + max(size, raw_size):
                     return raw + address - start
             raise EvidenceError(f'PE import RVA {address:#x} is outside the image')
 

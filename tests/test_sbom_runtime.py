@@ -122,6 +122,21 @@ class BinaryRuntimeTests(unittest.TestCase):
     def test_pe_reads_normal_and_delay_imports(self):
         self.assertEqual(runtime.imports(pe()), [{'name': 'kernel32.dll'}, {'name': 'vcruntime140.dll'}])
 
+    def test_windows_build_requires_an_embedded_cargo_section(self):
+        data = bytearray(pe())
+        data.extend(b'.dep-v0\0')  # A marker outside the section table is insufficient.
+        with self.assertRaisesRegex(runtime.EvidenceError, 'expected one.*dep-v0'):
+            runtime.require_windows_audit_section(data)
+        struct.pack_into('<H', data, 134, 2)
+        header = 152 + 240 + 40
+        struct.pack_into('<8sIIII', data, header, b'.dep-v0', 8, 0x2000, 8, 1024)
+        runtime.require_windows_audit_section(data)
+        with self.assertRaisesRegex(runtime.EvidenceError, 'truncated'):
+            runtime.require_windows_audit_section(data[:-1])
+        struct.pack_into('<I', data, header + 8, 0)
+        with self.assertRaisesRegex(runtime.EvidenceError, 'empty'):
+            runtime.require_windows_audit_section(data)
+
     def test_musl_uses_allocated_version_object_not_debug_strings(self):
         object_data = elf(version='1.2.5') + b'99.98.97\0'
         self.assertEqual(runtime.musl_version(ar('version.lo', object_data)), '1.2.5')

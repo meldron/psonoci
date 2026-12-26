@@ -26,7 +26,7 @@ and product requirements.
 
 The release pipeline builds and checks each SBOM as follows:
 
-1. `cargo-auditable` 0.7.5 builds the executable and embeds its resolved Cargo
+1. `cargo-auditable` 0.7.8 builds the executable and embeds its resolved Cargo
    dependency graph in the binary.
 2. Syft 1.50.0 scans the executable. Its
    `cargo-auditable-binary-cataloger` reads the embedded packages and dependency
@@ -273,7 +273,7 @@ PURL. This adapter does not assign it a CPE.
 `sbom/tool-versions.env` pins the SBOM tool versions. Generation requires:
 
 - the repository's pinned Rust toolchain and Cargo;
-- `cargo-auditable` 0.7.5 at build time;
+- `cargo-auditable` 0.7.8 at build time;
 - Syft 1.50.0 at generation time; and
 - Python 3.11 or newer for the psonoci adapter (GitHub uses 3.12; GitLab
   bootstraps a declared compatible interpreter on macOS and Windows).
@@ -360,7 +360,13 @@ and enrichment. It directs the linker to save raw inputs and traces under
 `target/<target>/release/runtime-capture/`. The collector matches linked Rust
 archives against Cargo's `compiler-artifact` messages in `cargo.jsonl` there.
 This keeps evidence generation independent of Cargo's intermediate directory
-layout, which changed in Rust 1.101.0.
+layout, which changed in Cargo 1.100.
+
+On Windows, Cargo can pass long compiler commands through an argument file.
+Earlier versions of `cargo-auditable` could then [omit the dependency graph
+without warning](https://github.com/rust-secure-code/cargo-auditable/issues/276).
+The Windows build checks for the `.dep-v0` section in the final executable.
+Syft and the SBOM adapter verify its contents against Cargo during generation.
 
 Generate the SBOM from the exact binary and its sidecar.
 Use `--runtime-evidence` to supply a different path
@@ -408,6 +414,7 @@ bytes or serials. A serial change alone does not establish a dependency change.
 You can also run Syft and the Python script separately:
 
 ```sh
+. sbom/tool-versions.env
 syft target/x86_64-unknown-linux-musl/release/psonoci \
   -o cyclonedx-json@1.6=raw-syft.cdx.json
 
@@ -417,7 +424,7 @@ python3 scripts/sbom.py generate \
   --artifact psonoci-v0.7.0-x86_64-unknown-linux-musl.tar.gz \
   --syft-input raw-syft.cdx.json \
   --commit "$(git rev-parse HEAD)" \
-  --cargo-auditable-version 0.7.5 \
+  --cargo-auditable-version "$CARGO_AUDITABLE_VERSION" \
   --release-version v0.7.0 \
   --output psonoci-v0.7.0-x86_64-unknown-linux-musl.cdx.json
 ```

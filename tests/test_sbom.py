@@ -72,7 +72,7 @@ def minimal_document(archive_hash: str, binary_hash: str, archive_name: str = "a
             "authors": [{"name": "Psono", "email": "psonoci@example.test"}],
             "tools": {"components": [
                 {"name": "syft", "version": "1.50.0"},
-                {"name": "cargo-auditable", "version": "0.7.5"},
+                {"name": "cargo-auditable", "version": sbom.runtime_info.pinned_tools()["CARGO_AUDITABLE_VERSION"]},
                 {"name": sbom.TOOL_NAME, "version": sbom.TOOL_VERSION},
             ]},
             "component": primary,

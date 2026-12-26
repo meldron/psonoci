@@ -222,9 +222,10 @@ class RustRuntimeEnrichmentTests(unittest.TestCase):
             self.assertEqual(before, {p.name: p.read_bytes() for p in catalog.iterdir()})
 
     def test_build_helper_checks_plugin_installation_record(self):
-        with patch.object(helper.subprocess, 'check_output', return_value='cargo-auditable v0.7.5:\n    cargo-auditable\n'):
-            self.assertEqual(helper.installed_auditable_version({}), '0.7.5')
-        for output in ('cargo 1.94.1\n', 'cargo-auditable v0.7.4:\n    cargo-auditable\n'):
+        pinned = sbom.runtime_info.pinned_tools()['CARGO_AUDITABLE_VERSION']
+        with patch.object(helper.subprocess, 'check_output', return_value=f'cargo-auditable v{pinned}:\n    cargo-auditable\n'):
+            self.assertEqual(helper.installed_auditable_version({}), pinned)
+        for output in ('cargo 1.94.1\n', 'cargo-auditable v0.7.5:\n    cargo-auditable\n'):
             with self.subTest(output=output), patch.object(helper.subprocess, 'check_output', return_value=output):
                 with self.assertRaises(RuntimeError):
                     helper.installed_auditable_version({})
