@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -e
+set -eo pipefail
 
 OUTPUT_DIR="${1:-help_command_output}"
 BINARY="${2:-target/debug/psonoci}"
@@ -9,8 +9,8 @@ mkdir -p "$OUTPUT_DIR"
 
 echo "Capturing help output to $OUTPUT_DIR using $BINARY"
 
-# Main help
-$BINARY --help > "$OUTPUT_DIR/main.txt" 2>&1
+# Clap indents blank lines in the detailed help for TLS options.
+"$BINARY" --help 2>&1 | sed 's/^[[:blank:]]*$//' > "$OUTPUT_DIR/main.txt"
 
 # Secret command
 $BINARY secret --help > "$OUTPUT_DIR/secret.txt" 2>&1

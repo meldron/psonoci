@@ -19,32 +19,82 @@ Commands:
 
 Options:
       --api-key-id <API_KEY_ID>
-          Api key as uuid [env: PSONO_CI_API_KEY_ID=]
+          Api key as uuid
+
+          [env: PSONO_CI_API_KEY_ID=]
+
       --api-secret-key-hex <API_SECRET_KEY_HEX>
-          Api secret key as 64 byte hex string [env: PSONO_CI_API_SECRET_KEY_HEX=]
+          Api secret key as 64 byte hex string
+
+          [env: PSONO_CI_API_SECRET_KEY_HEX=]
+
       --server-url <SERVER_URL>
-          Url of the psono backend server [env: PSONO_CI_SERVER_URL=]
+          Url of the psono backend server
+
+          [env: PSONO_CI_SERVER_URL=]
+
       --timeout <TIMEOUT>
-          Connection timeout in seconds [env: PSONO_CI_TIMEOUT=] [default: 60]
+          Connection timeout in seconds
+
+          [env: PSONO_CI_TIMEOUT=]
+          [default: 60]
+
       --max-redirects <MAX_REDIRECTS>
-          Maximum numbers of redirects [env: PSONO_CI_MAX_REDIRECTS=] [default: 0]
+          Maximum numbers of redirects
+
+          [env: PSONO_CI_MAX_REDIRECTS=]
+          [default: 0]
+
       --use-native-tls
-          Use native TLS implementation (for linux musl builds a vendored openssl is used)
+          Deprecated: use --tls-backend native instead
+
       --danger-disable-tls-verification
           DANGER: completely disables all TLS (common name and certificate) verification. You should
           not use this. A better approach is just using plain http so there's no false sense of
           security (Psono secrets are still authenticated)
+
       --der-root-certificate-path <DER_ROOT_CERTIFICATE_PATH>
-          Path to a DER encoded root certificate which should be added to the trust store [env:
-          PSONO_CI_ADD_DER_ROOT_CERTIFICATE_PATH=]
+          Path to a DER encoded root certificate which should be added to the trust store
+
+          [env: PSONO_CI_ADD_DER_ROOT_CERTIFICATE_PATH=]
+
       --pem-root-certificate-path <PEM_ROOT_CERTIFICATE_PATH>
-          Path to a pem encoded root certificate which should be added to the trust store [env:
-          PSONO_CI_ADD_PEM_ROOT_CERTIFICATE_PATH=]
+          Path to a pem encoded root certificate which should be added to the trust store
+
+          [env: PSONO_CI_ADD_PEM_ROOT_CERTIFICATE_PATH=]
+
+      --tls-backend <TLS_BACKEND>
+          Select the TLS backend (defaults to auto)
+
+          [env: PSONO_CI_TLS_BACKEND=]
+          [possible values: auto, rustls, native]
+
+      --tls-root-store <TLS_ROOT_STORE>
+          Select the TLS root certificate store (defaults to auto)
+
+          Possible values:
+          - auto:        Use system roots, fall back to bundled Mozilla roots if the system CA
+            bundle is missing on Linux, and add any supplied PEM/DER roots
+          - system:      Use system roots and add any supplied PEM/DER roots
+          - bundled:     Use bundled Mozilla roots (webpki-root-certs) and add any supplied PEM/DER
+            roots
+          - custom-only: Trust only roots supplied via --pem-root-certificate-path or
+            --der-root-certificate-path (at least one required)
+
+          [env: PSONO_CI_TLS_ROOT_STORE=]
+
       --config-packed <config_packed>
-          psonci config as packed string [env: PSONO_CI_CONFIG_PACKED=]
+          psonci config as packed string
+
+          [env: PSONO_CI_CONFIG_PACKED=]
+
   -c, --config-path <config_path>
-          psonoci config path [env: PSONO_CI_CONFIG_PATH=]
+          psonoci config path
+
+          [env: PSONO_CI_CONFIG_PATH=]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
+
   -V, --version
           Print version
