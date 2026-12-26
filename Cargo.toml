@@ -39,7 +39,7 @@ webpki-roots = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 
-toml = "0.9"
+toml = "1.2.3"
 totp-rs = { version = "5.7.0", features = ["otpauth"] }
 unicode-segmentation = "1.12"
 url = { version = "2.5", features = ["serde"] }
@@ -48,9 +48,9 @@ uuid = { version = "1.18", features = ["serde", "v4"] }
 crypto_secretbox = { version = "0.1.1", features = ["salsa20"] }
 # Only key parsing and SSH-agent access are used; retain RSA support without
 # enabling the unused transport compression or AWS-LC backend.
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.67.1", default-features = false, features = ["ring", "key-rsa", "key-ecdsa", "key-encryption"] }
 clap = { version = "4.5", features = ["derive", "env", "wrap_help"] }
-tokio = "1.47"
+tokio = { version = "1.47", features = ["rt-multi-thread"] }
 futures = "0.3.31"
 pgp = "0.19.0"
 secrecy = "0.10.3"
@@ -72,7 +72,7 @@ openssl-probe = "0.2"
 rustls-native-certs = "0.8.5"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -80,7 +80,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-mockall = "0.13.0"
+mockall = "0.15.0"
 insta = { version = "1.39", features = ["json"] }
 
 # Keep the supported OpenSSL 3.x bindings while consuming patched 3.5 LTS.
