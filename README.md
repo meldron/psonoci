@@ -474,7 +474,7 @@ for `--tls-backend native`. Cargo builds it from the pinned submodule. See
 [the source override notes](vendor/openssl-src/README.psonoci.md) for its pins and
 [SBOM.md](SBOM.md) for builds with release evidence.
 
-Tests run with Rust `1.99.1`, as pinned in `rust-toolchain.toml`.
+Tests run with Rust `1.101.0`, as pinned in `rust-toolchain.toml`.
 On Unix, `cargo test --test cli_parse` checks the saved help for every command.
 After a CLI change, run `cargo build --locked && scripts/capture-help-output.sh`
 and review `git diff -- tests/fixtures/help`.
