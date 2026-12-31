@@ -10,7 +10,7 @@
 
 ## HTTP client and certificates
 
-- Upgraded reqwest from 0.12.28 to 0.13.5. API requests and device onboarding now share the same TLS settings. Select `auto` (Rustls), `rustls` or `native` with `--tls-backend` or `PSONO_CI_TLS_BACKEND`.
+- Upgraded reqwest from 0.12.28 to 0.13.6. API requests and device onboarding now share the same TLS settings. Select `auto` (Rustls), `rustls` or `native` with `--tls-backend` or `PSONO_CI_TLS_BACKEND`.
 - PEM files can now contain multiple certificates. Use `--tls-root-store custom-only` to trust only the supplied PEM or DER certificates. This mode requires at least one certificate and rejects disabled verification.
 - Rustls uses AWS-LC on 64-bit Linux, macOS and Windows MSVC release targets. ARMv7 and Windows GNU use ring.
 
