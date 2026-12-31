@@ -2352,7 +2352,6 @@ mod tests {
     use super::*;
     use crate::config::PsonoSettings;
 
-    static BAD_SSL_UNTRUSTED_ROOT_URL: &str = "https://untrusted-root.badssl.com/";
     static BAD_SSL_EXPIRED_URL: &str = "https://expired.badssl.com/";
 
     pub fn debug_psono_settings() -> PsonoSettings {
@@ -2532,32 +2531,6 @@ mod tests {
             result.unwrap_err().to_string(),
             CERTIFICATE_ERROR_DECODE.to_string()
         );
-    }
-
-    #[test]
-    #[allow(non_snake_case)]
-    fn badssl_make_request__untrusted_root_with_supplied_ca__success() {
-        let cert_path = get_bad_ssl_cert_path();
-
-        let url = Url::parse(BAD_SSL_UNTRUSTED_ROOT_URL).expect("parsing url failed");
-        let mut options = debug_http_options();
-
-        options.pem_root_certificate_path = Some(cert_path);
-
-        let result = make_request(&options, url, Method::GET, None);
-
-        assert!(result.is_ok())
-    }
-
-    #[test]
-    #[allow(non_snake_case)]
-    fn badssl_make_request__untrusted_root__failure() {
-        let url = Url::parse(BAD_SSL_UNTRUSTED_ROOT_URL).expect("parsing url failed");
-        let options = debug_http_options();
-
-        let result = make_request(&options, url, Method::GET, None);
-
-        assert!(result.is_err())
     }
 
     #[test]

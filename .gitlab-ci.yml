@@ -46,7 +46,7 @@ check-release-validation-isolation:
     - sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
     - source /root/.cargo/env
     - cargo --version
-    # Run host tests once. Only the four live badssl.com checks need a public server.
+    # Run host tests once. Skip live checks against expired.badssl.com.
     - |
       if [ "$BUILD_ENV" = "x86_64-unknown-linux-musl" ]; then
         apt-get install -y cmake perl openssl
