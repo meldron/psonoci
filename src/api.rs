@@ -2352,8 +2352,6 @@ mod tests {
     use super::*;
     use crate::config::PsonoSettings;
 
-    static BAD_SSL_EXPIRED_URL: &str = "https://expired.badssl.com/";
-
     pub fn debug_psono_settings() -> PsonoSettings {
         PsonoSettings {
             api_key_id: Uuid::parse_str("d65eda03-2362-498e-b9d6-8b34025572ab")
@@ -2531,30 +2529,6 @@ mod tests {
             result.unwrap_err().to_string(),
             CERTIFICATE_ERROR_DECODE.to_string()
         );
-    }
-
-    #[test]
-    #[allow(non_snake_case)]
-    fn badssl_make_request__expired__failure() {
-        let url = Url::parse(BAD_SSL_EXPIRED_URL).expect("parsing url failed");
-        let options = debug_http_options();
-
-        let result = make_request(&options, url, Method::GET, None);
-
-        assert!(result.is_err())
-    }
-
-    #[test]
-    #[allow(non_snake_case)]
-    fn badssl_make_request__expired_with_danger_accept_invalid_certs__success() {
-        let url = Url::parse(BAD_SSL_EXPIRED_URL).expect("parsing url failed");
-        let mut options = debug_http_options();
-
-        options.danger_disable_tls_verification = true;
-
-        let result = make_request(&options, url, Method::GET, None);
-
-        assert!(result.is_ok())
     }
 
     #[test]

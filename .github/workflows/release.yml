@@ -29,7 +29,7 @@ jobs:
       - run: python3 -m unittest discover -s tests -p 'test_sbom*.py' -v
       - run: python3 scripts/test-sbom-linker.py
       - name: Run Rust tests including CLI, config and local TLS
-        run: cargo test --locked --timings -- --skip badssl_make_request__
+        run: cargo test --locked --timings
       - name: Upload native TLS build timings
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

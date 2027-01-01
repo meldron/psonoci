@@ -122,7 +122,7 @@ jobs:
 
       - name: Run Rust tests including CLI, config and local TLS
         if: matrix.build == 'linux'
-        run: cargo test --locked --timings -- --skip badssl_make_request__
+        run: cargo test --locked --timings
 
       - name: Link recorder unit tests
         if: matrix.build == 'linux'

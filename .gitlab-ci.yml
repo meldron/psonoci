@@ -46,14 +46,14 @@ check-release-validation-isolation:
     - sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
     - source /root/.cargo/env
     - cargo --version
-    # Run host tests once. Skip live checks against expired.badssl.com.
+    # Run host tests once.
     - |
       if [ "$BUILD_ENV" = "x86_64-unknown-linux-musl" ]; then
         apt-get install -y cmake perl openssl
         rustup component add rustfmt
         cargo fmt --all -- --check
         python3 -m unittest discover -s tests -p 'test_sbom*.py' -v
-        CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -- --skip badssl_make_request__
+        CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked
       fi
     # The host plugin must also run on the ARMv7 GNU image's older glibc.
     - rustup target add x86_64-unknown-linux-musl

@@ -475,6 +475,7 @@ for `--tls-backend native`. Cargo builds it from the pinned submodule. See
 [SBOM.md](SBOM.md) for builds with release evidence.
 
 Tests run with Rust `1.101.0`, as pinned in `rust-toolchain.toml`.
+The HTTP and TLS integration tests start local servers on `127.0.0.1`.
 On Unix, `cargo test --test cli_parse` checks the saved help for every command.
 After a CLI change, run `cargo build --locked && scripts/capture-help-output.sh`
 and review `git diff -- tests/fixtures/help`.
